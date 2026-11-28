@@ -122,3 +122,62 @@ test("active Claude run is stopped via SDK and a confirmed stop is recorded", as
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("an acknowledged stop request is not reported as confirmed while the thread is stopping", async () => {
+  const home = await mkdtemp(join(tmpdir(), "limiter-pending-stop-"));
+  await mkdir(join(home, ".claude/projects"), { recursive: true });
+  let requested = false;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "token-limiter",
+    sdk: {
+      threads: {
+        listRunning: async () => [{ id: "thr_pending", hostId: null }],
+        get: async () =>
+          makeThreadResponse({
+            id: "thr_pending",
+            providerId: "claude-code",
+            status: requested ? "stopping" : "active",
+          }),
+        context: async () => ({
+          usage: {
+            usedTokens: 150000,
+            modelContextWindow: 1000000,
+            estimated: true,
+          },
+        }),
+        stop: async () => {
+          requested = true;
+          return { ok: true };
+        },
+      },
+      plugins: { callRpc: async () => ({ ok: true, channels: [] }) },
+    },
+  });
+  try {
+    await createPlugin(bb, {
+      home,
+      skipHookInstall: true,
+      readQuota: async () => ({
+        checkedAt: Date.now(),
+        status: "unavailable",
+        windows: [],
+      }),
+    });
+    const service = harness.behavior.runService("meter");
+    try {
+      const started = Date.now();
+      while (!requested && Date.now() - started < 2000)
+        await new Promise((r) => setTimeout(r, 10));
+      assert.equal(requested, true);
+    } finally {
+      service.controller.abort();
+      await service.done;
+    }
+    const report = (await harness.behavior.callRpc("dashboard", null)) as any;
+    assert.ok(report.journal.some((r: any) => r.level === "stop-requested"));
+    assert.ok(!report.journal.some((r: any) => r.level === "stopped"));
+  } finally {
+    await harness.lifecycle.dispose();
+    await rm(home, { recursive: true, force: true });
+  }
+});

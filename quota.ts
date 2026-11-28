@@ -35,7 +35,7 @@ export async function readQuota(credentialsPath: string): Promise<Quota> {
       headers: {
         Authorization: `Bearer ${token}`,
         "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": "BB-Usage-Guard/0.1",
+        "User-Agent": "BBTokenLimiter/0.1",
       },
       signal: AbortSignal.timeout(8000),
     });
@@ -81,4 +81,43 @@ export async function readQuota(credentialsPath: string): Promise<Quota> {
       status: "Лимиты недоступны; значение неизвестно",
     };
   }
+}
+
+export type QuotaCache = {
+  value: Quota;
+  nextAttemptAt: number;
+  failures: number;
+  source: string;
+};
+/** Preserve the last provider reading across failures; never refresh its timestamp. */
+export function advanceQuotaCache(
+  previous: QuotaCache,
+  result: Quota,
+  now: number,
+  jitter = 0,
+): QuotaCache {
+  if (result.windows.length && result.status === "ok")
+    return {
+      source: previous.source,
+      value: result,
+      failures: 0,
+      nextAttemptAt: now + 120000 + jitter,
+    };
+  const failures = Math.min(previous.failures + 1, 6);
+  const rateLimited = result.status.includes("429");
+  const delay = Math.min(
+    900000,
+    (rateLimited ? 300000 : 60000) * 2 ** (failures - 1),
+  );
+  return {
+    source: previous.source,
+    failures,
+    nextAttemptAt: now + delay + jitter,
+    value: previous.value.windows.length
+      ? {
+          ...previous.value,
+          status: result.status + " · показано последнее успешное чтение",
+        }
+      : result,
+  };
 }

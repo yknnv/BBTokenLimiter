@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import Database from "better-sqlite3";
 import { defaults, decide, usageRecord, validatePolicy } from "../domain";
 import { Collector } from "../collector";
-import { readQuota } from "../quota";
+import { readQuota, advanceQuotaCache } from "../quota";
 const require = createRequire(import.meta.url);
 const { run, contextFromTail } = require("../hook.cjs");
 const quota = {
@@ -298,4 +298,23 @@ test("oversize log lines do not starve following usage records", async () => {
     db.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("quota cache preserves the provider timestamp and backs off on rate limits", () => {
+  const state = { source: "test", value: quota, nextAttemptAt: 0, failures: 0 };
+  const failed = advanceQuotaCache(
+    state,
+    { checkedAt: Date.now(), status: "HTTP 429", windows: [] },
+    1000,
+  );
+  assert.equal(failed.value.checkedAt, state.value.checkedAt);
+  assert.equal(failed.value.windows[0].percent, 20);
+  assert.equal(failed.nextAttemptAt, 301000);
+  const recovered = advanceQuotaCache(
+    failed,
+    { ...quota, status: "ok" },
+    400000,
+  );
+  assert.equal(recovered.failures, 0);
+  assert.equal(recovered.nextAttemptAt, 520000);
 });

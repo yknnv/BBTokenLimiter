@@ -247,6 +247,10 @@ function UsageGuard() {
                   ) : (
                     <p>{data.quota.status}</p>
                   )}
+                  {data.quota.windows.length > 0 &&
+                    data.quota.status !== "ok" && (
+                      <p role="status">{data.quota.status}</p>
+                    )}
                   <p style={{ color: "var(--muted-foreground)", fontSize: 12 }}>
                     Реальные значения провайдера. Общая подписка:{" "}
                     {data.policy.accountGroup}. Проценты разных ключей одного
@@ -467,9 +471,11 @@ function UsageGuard() {
                       {date(e.timestamp)} ·{" "}
                       {e.level === "stopped"
                         ? "Остановка подтверждена"
-                        : e.level === "stop"
-                          ? "Порог остановки"
-                          : "Предупреждение"}
+                        : e.level === "stop-requested"
+                          ? "Остановка ещё не подтверждена"
+                          : e.level === "stop"
+                            ? "Порог остановки"
+                            : "Предупреждение"}
                     </small>
                     <p style={{ margin: "4px 0" }}>{e.reason}</p>
                     {e.thread && <code>{e.thread}</code>}

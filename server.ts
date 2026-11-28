@@ -15,7 +15,7 @@ import {
   type Policy,
   type Quota,
 } from "./domain";
-import { readQuota } from "./quota";
+import { readQuota, advanceQuotaCache, type QuotaCache } from "./quota";
 
 const number = z.number().int().min(0).max(1e12);
 const policySchema = z
@@ -149,14 +149,25 @@ export async function createPlugin(
     }
   };
   validate();
-  let quota: Quota = { checkedAt: 0, windows: [], status: "Ещё не проверено" };
+  let quotaCache = await bb.storage.kv.get<QuotaCache>("quota-cache");
+  const quotaSource = () => configDir() + "|" + p.accountGroup;
+  if (!quotaCache || quotaCache.source !== quotaSource())
+    quotaCache = {
+      source: quotaSource(),
+      value: { checkedAt: 0, windows: [], status: "Ещё не проверено" },
+      nextAttemptAt: 0,
+      failures: 0,
+    };
+  let quota: Quota = quotaCache.value;
+  const quotaJitter =
+    parseInt(instanceId.replace(/-/g, "").slice(0, 4), 16) % 45000;
   let scanState = { pending: true, failed: 0, files: 0 };
-  let lastQuotaAttempt = 0;
   let lastScan = 0;
   let running: Promise<void> | null = null;
   let disposed = false;
   let hookStatus = "не установлен";
   const alerts = new Map<string, string>();
+  const pendingStops = new Map<string, string>();
   let settingsTask = Promise.resolve();
   const compacting = new Set<string>();
   const active = new Map<
@@ -168,10 +179,13 @@ export async function createPlugin(
       decision: ReturnType<typeof decide>;
     }
   >();
-  const configDir = () =>
-    p.claudeConfigDir.trim() ||
-    process.env.CLAUDE_CONFIG_DIR ||
-    join(home, ".claude");
+  function configDir() {
+    return (
+      p.claudeConfigDir.trim() ||
+      process.env.CLAUDE_CONFIG_DIR ||
+      join(home, ".claude")
+    );
+  }
   let transcriptRoot = join(configDir(), "projects");
   let collector = new Collector(db, transcriptRoot);
   const aggregate = (where: string = "", args: unknown[] = []) =>
@@ -338,21 +352,48 @@ export async function createPlugin(
     running = (async () => {
       scanState = await collector.scan(signal);
       lastScan = Date.now();
-      if (Date.now() - lastQuotaAttempt >= 60000) {
-        lastQuotaAttempt = Date.now();
-        quota = await loadQuota(join(configDir(), ".credentials.json"));
+      if (quotaCache!.source !== quotaSource())
+        quotaCache = {
+          source: quotaSource(),
+          value: { checkedAt: 0, windows: [], status: "Ещё не проверено" },
+          nextAttemptAt: 0,
+          failures: 0,
+        };
+      if (Date.now() >= quotaCache!.nextAttemptAt) {
+        const reading = await loadQuota(join(configDir(), ".credentials.json"));
+        if (disposed || signal?.aborted) return;
+        quotaCache = advanceQuotaCache(
+          quotaCache!,
+          reading,
+          Date.now(),
+          quotaJitter,
+        );
+        await bb.storage.kv.set("quota-cache", quotaCache);
       }
+      quota = quotaCache!.value;
       if (disposed || signal?.aborted) return;
       await writePolicy();
       const global = decide(p, null, total(daily()), 0, quota);
       await notify("account", global.level, global.reasons);
       const list = await bb.sdk.threads.listRunning();
+      for (const id of pendingStops.keys())
+        if (!list.some((x) => x.id === id)) list.push({ id, hostId: null });
       active.clear();
       for (const item of list) {
         if (signal?.aborted || disposed) break;
         try {
           const details = await bb.sdk.threads.get({ threadId: item.id });
           const t = details;
+          if (
+            pendingStops.has(item.id) &&
+            !["active", "starting", "stopping"].includes(t.status)
+          ) {
+            db.prepare(
+              "INSERT INTO journal(timestamp,level,thread,reason) VALUES(?,?,?,?)",
+            ).run(Date.now(), "stopped", item.id, pendingStops.get(item.id));
+            pendingStops.delete(item.id);
+            continue;
+          }
           if (t.providerId !== "claude-code") continue;
           const info = await threadDecision(item.id);
           active.set(item.id, { title: t.title || item.id, ...info });
@@ -369,11 +410,18 @@ export async function createPlugin(
             info.decision.level === "stop"
           ) {
             await bb.sdk.threads.stop({ threadId: item.id });
+            const after = await bb.sdk.threads.get({ threadId: item.id });
+            const confirmed = !["active", "starting", "stopping"].includes(
+              after.status,
+            );
+            if (!confirmed)
+              pendingStops.set(item.id, info.decision.reasons.join("; "));
+            else pendingStops.delete(item.id);
             db.prepare(
               "INSERT INTO journal(timestamp,level,thread,reason) VALUES(?,?,?,?)",
             ).run(
               Date.now(),
-              "stopped",
+              confirmed ? "stopped" : "stop-requested",
               item.id,
               info.decision.reasons.join("; "),
             );
@@ -441,7 +489,7 @@ export async function createPlugin(
         if (configDir() !== old) {
           transcriptRoot = join(configDir(), "projects");
           collector = new Collector(db, transcriptRoot);
-          lastQuotaAttempt = 0;
+          quotaCache!.nextAttemptAt = 0;
           try {
             if (!options.skipHookInstall) await installHooks();
           } catch {
