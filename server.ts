@@ -82,7 +82,7 @@ export async function createPlugin(
     },
     enabled: {
       type: "boolean",
-      label: "Включить учёт и предупреждения",
+      label: "Включить контроль и предупреждения",
       default: defaults.enabled,
     },
     enforce: {
@@ -449,7 +449,7 @@ export async function createPlugin(
   }
   bb.experimental_hooks.on("message.dispatch", async (ctx) => {
     if (!p.enabled || !p.enforce) return { action: "proceed" };
-    const provider = ctx.thread.providerId || ctx.requestedExecution.providerId;
+    const provider = ctx.requestedExecution.providerId || ctx.thread.providerId;
     if (provider !== "claude-code") return { action: "proceed" };
     if (
       compacting.has(ctx.thread.id) ||

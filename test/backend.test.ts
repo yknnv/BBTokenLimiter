@@ -59,6 +59,28 @@ test("dispatch blocks over-limit Claude, lets other providers and observation-on
       "proceed",
     );
     assert.equal(
+      (
+        await hook(
+          makeMessageDispatchHookContext({
+            thread: { providerId: "claude-code" },
+            requestedExecution: { providerId: "codex" },
+          }),
+        )
+      ).action,
+      "proceed",
+    );
+    assert.equal(
+      (
+        await hook(
+          makeMessageDispatchHookContext({
+            thread: { providerId: "codex" },
+            requestedExecution: { providerId: "claude-code" },
+          }),
+        )
+      ).action,
+      "reject",
+    );
+    assert.equal(
       (await hook({ ...ctx, input: { ...ctx.input, text: "/compact" } }))
         .action,
       "proceed",
