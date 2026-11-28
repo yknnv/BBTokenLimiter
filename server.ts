@@ -475,6 +475,20 @@ export async function createPlugin(
               accountGroup: z.string().max(80),
               updatedAt: z.number().finite(),
               daily: counter,
+              quota: z
+                .object({
+                  checkedAt: z.number().finite(),
+                  windows: z
+                    .array(
+                      z.object({
+                        name: z.string().max(80),
+                        percent: z.number().min(0).max(100),
+                        resetsAt: z.string().max(80).nullable(),
+                      }),
+                    )
+                    .max(20),
+                })
+                .optional(),
             }),
           )
           .max(100)

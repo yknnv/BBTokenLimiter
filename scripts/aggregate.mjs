@@ -36,6 +36,26 @@ for (const file of args) {
       accountGroup: s.accountGroup.slice(0, 80),
       updatedAt: s.updatedAt,
       daily,
+      quota: {
+        checkedAt: Number.isFinite(s.quota?.checkedAt) ? s.quota.checkedAt : 0,
+        windows: (Array.isArray(s.quota?.windows) ? s.quota.windows : [])
+          .filter(
+            (w) =>
+              typeof w.name === "string" &&
+              Number.isFinite(w.percent) &&
+              w.percent >= 0 &&
+              w.percent <= 100,
+          )
+          .slice(0, 20)
+          .map((w) => ({
+            name: w.name.slice(0, 80),
+            percent: w.percent,
+            resetsAt:
+              typeof w.resetsAt === "string" && w.resetsAt.length < 80
+                ? w.resetsAt
+                : null,
+          })),
+      },
     });
   } catch {
     console.error(

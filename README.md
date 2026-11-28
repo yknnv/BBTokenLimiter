@@ -80,7 +80,7 @@ node scripts/aggregate.mjs \
   /path/to/first/summary.json /path/to/second/summary.json
 ```
 
-A Python 3 equivalent is available as `python3 scripts/aggregate.py --output /path/to/admin/shared.json /path/to/first/summary.json /path/to/second/summary.json`. The Python helper keeps the previous aggregate if any source is invalid. Schedule either command externally if desired. The script exports only sanitized counters, key labels and subscription-group labels. It never exports sessions, paths, chats, OAuth tokens or API keys. Do not mount other users' home directories into a bb container just to aggregate counters. Other users can independently edit their own installation's thresholds; this plugin does not provide centrally locked organization policies.
+A Python 3 equivalent is available as `python3 scripts/aggregate.py --output /path/to/admin/shared.json /path/to/first/summary.json /path/to/second/summary.json`. The Python helper keeps the previous aggregate if any source is invalid. Schedule either command externally if desired. The script exports only sanitized counters, reported subscription percentages/reset times, key labels and subscription-group labels. It never exports sessions, paths, chats, OAuth tokens or API keys. Do not mount other users' home directories into a bb container just to aggregate counters. Other users can independently edit their own installation's thresholds; this plugin does not provide centrally locked organization policies.
 
 ## Storage, privacy and removal
 

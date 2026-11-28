@@ -354,6 +354,7 @@ function UsageGuard() {
                       <th>Группа подписки</th>
                       <th>Обращения / 24 ч</th>
                       <th>Выходные токены</th>
+                      <th>Подписка</th>
                       <th>Обновлено</th>
                     </tr>
                   </thead>
@@ -364,6 +365,7 @@ function UsageGuard() {
                         keyLabel: data.policy.keyLabel,
                         accountGroup: data.policy.accountGroup,
                         daily: data.daily,
+                        quota: data.quota,
                         updatedAt: data.scan.lastScan,
                       },
                       ...data.shared.filter(
@@ -375,6 +377,19 @@ function UsageGuard() {
                         <td>{x.accountGroup}</td>
                         <td>{n(x.daily?.calls)}</td>
                         <td>{n(x.daily?.output)}</td>
+                        <td>
+                          {x.quota?.windows?.length
+                            ? x.quota.windows.map((w: any) => (
+                                <div key={w.name}>
+                                  {w.name}: {n(w.percent)}%
+                                </div>
+                              ))
+                            : "Нет данных"}
+                          {x.quota?.checkedAt &&
+                          Date.now() - x.quota.checkedAt > 300000
+                            ? " · устарело"
+                            : ""}
+                        </td>
                         <td>
                           {date(x.updatedAt)}
                           {Date.now() - x.updatedAt > 120000

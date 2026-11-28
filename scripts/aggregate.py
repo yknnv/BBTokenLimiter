@@ -21,7 +21,23 @@ def sanitize(summary):
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 10**12:
             raise ValueError('invalid counter')
         daily[key] = value
-    return {key: summary[key] for key in ('instanceId', 'keyLabel', 'accountGroup', 'updatedAt')} | {'daily': daily}
+    quota = summary.get('quota', {})
+    windows = []
+    for w in quota.get('windows', [])[:20]:
+        if not isinstance(w, dict):
+            continue
+        percent = w.get('percent')
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not math.isfinite(percent) or not 0 <= percent <= 100:
+            continue
+        name = w.get('name')
+        if not isinstance(name, str):
+            continue
+        windows.append({'name': name[:80], 'percent': percent, 'resetsAt': w.get('resetsAt') if isinstance(w.get('resetsAt'), str) and len(w['resetsAt']) < 80 else None})
+    checked = quota.get('checkedAt', 0)
+    if not isinstance(checked, (int, float)) or not math.isfinite(checked):
+        checked = 0
+    return {key: summary[key] for key in ('instanceId', 'keyLabel', 'accountGroup', 'updatedAt')} | {'daily': daily, 'quota': {'checkedAt': checked, 'windows': windows}}
+
 
 
 def main():
