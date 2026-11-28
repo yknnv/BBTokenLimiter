@@ -32,6 +32,34 @@ test("dashboard renders real quota and edits validated user thresholds through R
     scan: { pending: false, failed: 0, lastScan: Date.now() },
     hookStatus: "установлен",
     daily: { calls: 20, input: 100, write: 200, read: 300, output: 400 },
+    threadStats: {
+      pending: 0,
+      error: null,
+      catalogComplete: true,
+      unmapped: { calls: 1, total: 20 },
+      rows: [
+        {
+          id: "thr_usage",
+          title: "Thread usage fixture",
+          status: "idle",
+          archived: 0,
+          context: 42000,
+          estimated: 1,
+          calls: 9,
+          dayCalls: 4,
+          total: 900,
+          dayTotal: 400,
+          output: 90,
+          dayOutput: 40,
+          input: 10,
+          write: 20,
+          read: 780,
+          nativeCalls: 2,
+          lastAt: Date.now(),
+          models: "claude-test",
+        },
+      ],
+    },
     active: [],
     shared: [],
     journal: [],
@@ -53,6 +81,16 @@ test("dashboard renders real quota and edits validated user thresholds through R
   );
   try {
     await slot.findByText("42%");
+    fireEvent.click(slot.getByRole("button", { name: "Треды", exact: true }));
+    await slot.findByText("Thread usage fixture");
+    assert.equal(
+      (slot.getByLabelText("Период статистики") as HTMLSelectElement).value,
+      "day",
+    );
+    fireEvent.change(slot.getByLabelText("Период статистики"), {
+      target: { value: "all" },
+    });
+    await slot.findByText("900");
     fireEvent.click(
       slot.getByRole("button", { name: "Настройки", exact: true }),
     );

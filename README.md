@@ -7,7 +7,8 @@ A self-hosted **Claude Code usage meter and threshold guard for [bb](https://get
 - Displays the account's real five-hour and weekly subscription percentages, when Claude's authenticated usage endpoint is available. Percentages are **not inferred from tokens**.
 - User-configurable warning and stop thresholds for context, subscription utilization, rolling 24-hour tokens and model calls per session.
 - Named accounting keys per bb installation/container, plus optional administrator-only aggregation across installations.
-- Dashboard, per-session breakdown, event journal, bb notifications, settings and CLI.
+- Dashboard, **per-thread statistics by bb title/ID**, per-session breakdown, event journal, bb notifications, settings and CLI.
+- Thread statistics switch between rolling 24 hours and all recorded history, include native subagents, show the last stored context reading and keep separate bb child threads separate. Unknown session-to-thread links remain explicitly unmapped; totals are never guessed from folder names.
 
 **Initial provider support: Claude Code only.** Codex, OpenCode and other providers are not metered or stopped by this version.
 
@@ -87,7 +88,7 @@ A Python 3 equivalent is available as `python3 scripts/aggregate.py --output /pa
 - Token counters and scan cursors: bb-managed plugin SQLite database.
 - Runtime policy, the local command hook and exported summary: `~/.local/share/bb-token-limiter/`, mode 0700/0600 where supported.
 - The plugin merges only its own entries into `~/.claude/settings.json`, preserving other hooks/settings and saving a mode-0600 first backup before a change. It never edits project instructions or prompts.
-- No prompt text, tool output, credentials or transcript contents are copied into the plugin database. Session IDs, model IDs, project paths, timestamps and token counters are stored for local reporting.
+- No prompt text, tool output, credentials or transcript contents are copied into the plugin database. Session IDs, bb thread IDs/titles, model IDs, project paths, timestamps and token counters are stored for local reporting.
 - Notifications use bb's installed push-notifications plugin. No Telegram bot or webhook credentials are bundled; independently configured bb notification channels receive alerts.
 - Disabling/unloading the plugin disables its local policy. The inert hook entries can remain in Claude's settings; remove only entries whose command contains `/bb-token-limiter/hook.cjs` (or the corresponding Windows path) for full cleanup. Do not restore an old settings backup over newer unrelated changes.
 - Initial import is incremental; incomplete import and unreadable files are visible. Original transcript deletion does not delete previously collected counters.

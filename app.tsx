@@ -80,6 +80,8 @@ function UsageGuard() {
     [error, setError] = useState(""),
     [pending, setPending] = useState(false),
     [tab, setTab] = useState("overview");
+  const [threadFilter, setThreadFilter] = useState("");
+  const [threadPeriod, setThreadPeriod] = useState<"day" | "all">("day");
   const [policy, setPolicy] = useState<Policy>({ ...defaults }),
     [dirty, setDirty] = useState(false),
     [message, setMessage] = useState("");
@@ -175,6 +177,7 @@ function UsageGuard() {
         {[
           ["overview", "Обзор"],
           ["keys", "Ключи"],
+          ["threads", "Треды"],
           ["sessions", "Сессии"],
           ["journal", "События"],
           ["settings", "Настройки"],
@@ -409,6 +412,127 @@ function UsageGuard() {
                 Другие экземпляры появятся после подключения администратором
                 агрегатора сводок. Переписки и учётные данные между экземплярами
                 не передаются.
+              </p>
+            </section>
+          )}
+          {tab === "threads" && (
+            <section style={card}>
+              <h2 style={{ marginTop: 0 }}>Статистика по тредам</h2>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                <label>
+                  Период
+                  <select
+                    aria-label="Период статистики"
+                    style={inputStyle}
+                    value={threadPeriod}
+                    onChange={(e) =>
+                      setThreadPeriod(e.target.value as "day" | "all")
+                    }
+                  >
+                    <option value="day">24 часа</option>
+                    <option value="all">Всё время</option>
+                  </select>
+                </label>
+                <label>
+                  Найти тред
+                  <input
+                    style={inputStyle}
+                    value={threadFilter}
+                    onChange={(e) => setThreadFilter(e.target.value)}
+                  />
+                </label>
+              </div>
+              {data.threadStats?.pending > 0 && (
+                <p role="status">
+                  Связываем сессии с тредами: осталось{" "}
+                  {n(data.threadStats.pending)}.
+                </p>
+              )}
+              {data.threadStats?.error && (
+                <p role="status">{data.threadStats.error}</p>
+              )}
+              <p>
+                Нативные субагенты включены в свой тред. Дочерние треды bb
+                показаны отдельно. Токены включают чтение кэша и не равны
+                проценту подписки.
+              </p>
+              <div style={{ overflowX: "auto" }}>
+                <table
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    borderSpacing: "10px 12px",
+                  }}
+                >
+                  <thead>
+                    <tr>
+                      <th>Тред</th>
+                      <th>Обращения</th>
+                      <th>Всего токенов</th>
+                      <th>Выход</th>
+                      <th>Контекст (последний снимок)</th>
+                      <th>Последний вызов</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(data.threadStats?.rows || [])
+                      .filter((t: any) =>
+                        (t.title + " " + t.id)
+                          .toLowerCase()
+                          .includes(threadFilter.toLowerCase()),
+                      )
+                      .sort((a: any, b: any) =>
+                        threadPeriod === "day"
+                          ? b.dayTotal - a.dayTotal
+                          : b.total - a.total,
+                      )
+                      .map((t: any) => (
+                        <tr key={t.id}>
+                          <td style={{ maxWidth: 360 }}>
+                            <strong>{t.title}</strong>
+                            <div>
+                              <small>
+                                {t.id} · {t.status}
+                                {t.archived ? " · архив" : ""}
+                              </small>
+                            </div>
+                            {t.parent && <small>Родитель: {t.parent}</small>}
+                            <details>
+                              <summary>Вход, кэш и модели · всё время</summary>
+                              <div>
+                                Вход: {n(t.input)} · запись кэша: {n(t.write)} ·
+                                чтение кэша: {n(t.read)} · выход: {n(t.output)}
+                              </div>
+                              <div>
+                                Вызовов нативных субагентов: {n(t.nativeCalls)}
+                              </div>
+                              <small>{t.models || "—"}</small>
+                            </details>
+                          </td>
+                          <td>
+                            {n(threadPeriod === "day" ? t.dayCalls : t.calls)}
+                          </td>
+                          <td>
+                            {n(threadPeriod === "day" ? t.dayTotal : t.total)}
+                          </td>
+                          <td>
+                            {n(threadPeriod === "day" ? t.dayOutput : t.output)}
+                          </td>
+                          <td>
+                            {t.context === null ? "Неизвестно" : n(t.context)}
+                            {t.estimated ? " · оценка" : ""}
+                          </td>
+                          <td>{t.lastAt ? date(t.lastAt) : "—"}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+              <p style={{ color: "var(--muted-foreground)" }}>
+                Показано до 200 тредов. Не удалось связать с тредами:{" "}
+                {n(data.threadStats?.unmapped?.calls || 0)} обращений (
+                {n(data.threadStats?.unmapped?.total || 0)} токенов). Они
+                остаются в общей статистике и вкладке «Сессии».
               </p>
             </section>
           )}

@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Collector } from "./collector";
+import { ThreadMeter } from "./thread-meter";
 import {
   defaults,
   decide,
@@ -134,6 +135,9 @@ export async function createPlugin(
     "CREATE TABLE cursors(path TEXT PRIMARY KEY,inode INTEGER NOT NULL,offset INTEGER NOT NULL,skipping INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE journal(id INTEGER PRIMARY KEY AUTOINCREMENT,timestamp INTEGER NOT NULL,level TEXT NOT NULL,thread TEXT,reason TEXT NOT NULL)",
     "CREATE TABLE scan_issues(path TEXT PRIMARY KEY,reason TEXT NOT NULL)",
+    "CREATE TABLE thread_index(id TEXT PRIMARY KEY,title TEXT NOT NULL,project TEXT NOT NULL,parent TEXT,status TEXT NOT NULL,provider TEXT NOT NULL,archived INTEGER NOT NULL,indexed_at INTEGER NOT NULL,identity_seq INTEGER NOT NULL,context INTEGER,estimated INTEGER)",
+    "CREATE TABLE session_threads(session TEXT PRIMARY KEY,thread TEXT NOT NULL)",
+    "CREATE INDEX session_threads_thread ON session_threads(thread)",
   ]);
   const instanceId =
     (await bb.storage.kv.get<string>("instance-id")) || randomUUID();
@@ -503,6 +507,13 @@ export async function createPlugin(
         /* A disposed generation must not publish or keep a rejected task. */
       });
   });
+  const threadMeter = new ThreadMeter(db, bb.sdk.threads);
+  bb.events.on("experimental_thread.events", ({ thread }) =>
+    threadMeter.enqueue(thread.id),
+  );
+  bb.events.on("thread.created", ({ thread }) =>
+    threadMeter.enqueue(thread.id),
+  );
   const dashboard = async () => {
     let shared: unknown[] = [];
     try {
@@ -551,6 +562,7 @@ export async function createPlugin(
       quota,
       scan: { ...scanState, lastScan },
       hookStatus,
+      threadStats: threadMeter.report(),
       daily: daily(),
       all: aggregate(),
       models: db
@@ -615,6 +627,23 @@ export async function createPlugin(
     async run(argv) {
       if (argv.includes("refresh")) await refresh();
       return { exitCode: 0, stdout: JSON.stringify(await dashboard()) };
+    },
+  });
+  bb.background.service("thread-index", {
+    async start(signal) {
+      while (!signal.aborted) {
+        try {
+          await threadMeter.step(signal);
+        } catch {
+          if (signal.aborted) break;
+          bb.log.warn("Thread statistics indexing paused");
+        }
+        try {
+          await sleep(5000, undefined, { signal });
+        } catch {
+          break;
+        }
+      }
     },
   });
   bb.background.service("meter", {
