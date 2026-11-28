@@ -101,7 +101,7 @@ test("thread statistics join historical sessions, include native agents and do n
           threadId === "thr_parent"
             ? [
                 {
-                  type: "thread/identity",
+                  type: "turn/started",
                   seq: 1,
                   data: { providerThreadId: "s-old" },
                 },

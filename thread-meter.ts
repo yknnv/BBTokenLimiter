@@ -74,7 +74,7 @@ export class ThreadMeter {
         if (!row) continue;
         const identities = await this.threads.events.list({
           threadId: id,
-          types: ["thread/identity"],
+          types: ["thread/identity", "turn/started"],
           limit: "100",
           order: "asc",
           afterSeq: String(row.identity_seq),
@@ -84,7 +84,7 @@ export class ThreadMeter {
           "INSERT INTO session_threads(session,thread) VALUES(?,?) ON CONFLICT(session) DO NOTHING",
         );
         for (const event of identities)
-          if (event.type === "thread/identity")
+          if (event.type === "thread/identity" || event.type === "turn/started")
             link.run(event.data.providerThreadId, id);
         const state = await this.threads.context({ threadId: id, signal });
         const usage = state.usage;

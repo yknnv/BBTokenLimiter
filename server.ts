@@ -138,6 +138,7 @@ export async function createPlugin(
     "CREATE TABLE thread_index(id TEXT PRIMARY KEY,title TEXT NOT NULL,project TEXT NOT NULL,parent TEXT,status TEXT NOT NULL,provider TEXT NOT NULL,archived INTEGER NOT NULL,indexed_at INTEGER NOT NULL,identity_seq INTEGER NOT NULL,context INTEGER,estimated INTEGER)",
     "CREATE TABLE session_threads(session TEXT PRIMARY KEY,thread TEXT NOT NULL)",
     "CREATE INDEX session_threads_thread ON session_threads(thread)",
+    "UPDATE thread_index SET indexed_at=0,identity_seq=0",
   ]);
   const instanceId =
     (await bb.storage.kv.get<string>("instance-id")) || randomUUID();
