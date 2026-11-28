@@ -1,0 +1,594 @@
+import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { mkdir, readFile, writeFile, rename, copyFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Collector } from "./collector";
+import {
+  defaults,
+  decide,
+  total,
+  validatePolicy,
+  type Policy,
+  type Quota,
+} from "./domain";
+import { readQuota } from "./quota";
+
+const number = z.number().int().min(0).max(1e12);
+const policySchema = z
+  .object({
+    claudeConfigDir: z.string().max(4096),
+    enabled: z.boolean(),
+    enforce: z.boolean(),
+    keyLabel: z.string().trim().min(1).max(60),
+    accountGroup: z.string().trim().min(1).max(80),
+    contextWarn: number,
+    contextStop: number,
+    quotaWarn: number.max(100),
+    quotaStop: number.max(100),
+    dailyWarn: number,
+    dailyStop: number,
+    sessionCallsStop: number,
+  })
+  .strict()
+  .superRefine((p, ctx) => {
+    try {
+      validatePolicy(p);
+    } catch (e) {
+      ctx.addIssue({ code: "custom", message: (e as Error).message });
+    }
+  });
+export const rpcContract = defineRpcContract({
+  dashboard: { input: z.null(), output: z.any() },
+  configure: { input: policySchema, output: policySchema },
+  refresh: { input: z.null(), output: z.object({ ok: z.boolean() }) },
+  compact: {
+    input: z.object({ threadId: z.string().regex(/^thr_[a-z0-9]+$/) }).strict(),
+    output: z.object({ ok: z.boolean() }),
+  },
+});
+async function atomic(path: string, value: unknown) {
+  const tmp = path + ".tmp-" + randomUUID();
+  await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+  await rename(tmp, path);
+}
+
+export async function createPlugin(
+  bb: BbPluginApi,
+  options: {
+    home?: string;
+    readQuota?: typeof readQuota;
+    skipHookInstall?: boolean;
+  } = {},
+) {
+  const home = options.home || homedir();
+  const stateDirectory = join(home, ".local/share/bb-token-limiter");
+  await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
+  const loadQuota = options.readQuota || readQuota;
+  const descriptor = (label: string, value: number) => ({
+    type: "number" as const,
+    label,
+    default: value,
+    experimental_schema: number,
+  });
+  const settings = bb.settings.define({
+    claudeConfigDir: {
+      type: "string",
+      label: "Claude config directory (empty = automatic)",
+      default: "",
+    },
+    enabled: {
+      type: "boolean",
+      label: "Включить учёт и предупреждения",
+      default: defaults.enabled,
+    },
+    enforce: {
+      type: "boolean",
+      label: "Останавливать при превышении порога",
+      default: defaults.enforce,
+    },
+    keyLabel: {
+      type: "string",
+      label: "Название ключа учёта / экземпляра",
+      default: defaults.keyLabel,
+    },
+    accountGroup: {
+      type: "string",
+      label: "Общая подписка (одинаковое имя для общего Claude)",
+      default: defaults.accountGroup,
+    },
+    contextWarn: descriptor(
+      "Контекст: предупреждение, токены (0 — выкл.)",
+      defaults.contextWarn,
+    ),
+    contextStop: descriptor(
+      "Контекст: остановка, токены (0 — выкл.)",
+      defaults.contextStop,
+    ),
+    quotaWarn: {
+      ...descriptor(
+        "Подписка: предупреждение, % (0 — выкл.)",
+        defaults.quotaWarn,
+      ),
+      experimental_schema: number.max(100),
+    },
+    quotaStop: {
+      ...descriptor("Подписка: остановка, % (0 — выкл.)", defaults.quotaStop),
+      experimental_schema: number.max(100),
+    },
+    dailyWarn: descriptor("Токены за 24 часа: предупреждение (0 — выкл.)", 0),
+    dailyStop: descriptor("Токены за 24 часа: остановка (0 — выкл.)", 0),
+    sessionCallsStop: descriptor(
+      "Обращения в сессии: остановка (0 — выкл.)",
+      0,
+    ),
+  });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, [
+    "CREATE TABLE calls(id TEXT PRIMARY KEY,session TEXT NOT NULL,agent TEXT NOT NULL,timestamp INTEGER NOT NULL,model TEXT NOT NULL,project TEXT NOT NULL,native INTEGER NOT NULL,input INTEGER NOT NULL,write INTEGER NOT NULL,read INTEGER NOT NULL,output INTEGER NOT NULL)",
+    "CREATE INDEX calls_time ON calls(timestamp)",
+    "CREATE INDEX calls_session ON calls(session,timestamp)",
+    "CREATE TABLE cursors(path TEXT PRIMARY KEY,inode INTEGER NOT NULL,offset INTEGER NOT NULL,skipping INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE journal(id INTEGER PRIMARY KEY AUTOINCREMENT,timestamp INTEGER NOT NULL,level TEXT NOT NULL,thread TEXT,reason TEXT NOT NULL)",
+    "CREATE TABLE scan_issues(path TEXT PRIMARY KEY,reason TEXT NOT NULL)",
+  ]);
+  const instanceId =
+    (await bb.storage.kv.get<string>("instance-id")) || randomUUID();
+  await bb.storage.kv.set("instance-id", instanceId);
+  let p: Policy = await settings.get();
+  let policyError: string | null = null;
+  const validate = () => {
+    try {
+      validatePolicy(p);
+      policyError = null;
+    } catch (e) {
+      policyError = (e as Error).message;
+    }
+  };
+  validate();
+  let quota: Quota = { checkedAt: 0, windows: [], status: "Ещё не проверено" };
+  let scanState = { pending: true, failed: 0, files: 0 };
+  let lastQuotaAttempt = 0;
+  let lastScan = 0;
+  let running: Promise<void> | null = null;
+  let disposed = false;
+  let hookStatus = "не установлен";
+  const alerts = new Map<string, string>();
+  let settingsTask = Promise.resolve();
+  const compacting = new Set<string>();
+  const active = new Map<
+    string,
+    {
+      title: string;
+      context: number | null;
+      session: string | null;
+      decision: ReturnType<typeof decide>;
+    }
+  >();
+  const configDir = () =>
+    p.claudeConfigDir.trim() ||
+    process.env.CLAUDE_CONFIG_DIR ||
+    join(home, ".claude");
+  let transcriptRoot = join(configDir(), "projects");
+  let collector = new Collector(db, transcriptRoot);
+  const aggregate = (where: string = "", args: unknown[] = []) =>
+    db
+      .prepare(
+        `SELECT count(*) calls,coalesce(sum(input),0) input,coalesce(sum(write),0) write,coalesce(sum(read),0) read,coalesce(sum(output),0) output FROM calls ${where}`,
+      )
+      .get(...args) as {
+      calls: number;
+      input: number;
+      write: number;
+      read: number;
+      output: number;
+    };
+  const daily = () => aggregate("WHERE timestamp>=?", [Date.now() - 86400000]);
+  async function notify(
+    key: string,
+    level: string,
+    reasons: string[],
+    threadId?: string,
+  ) {
+    if (level === "ok") {
+      alerts.delete(key);
+      return;
+    }
+    const signature =
+      level + ":" + reasons.map((r) => r.replace(/[\d\s.,]+/g, "")).join("|");
+    if (alerts.get(key) === signature) return;
+    alerts.set(key, signature);
+    const reason = reasons.join("; ");
+    db.prepare(
+      "INSERT INTO journal(timestamp,level,thread,reason) VALUES(?,?,?,?)",
+    ).run(Date.now(), level, threadId || null, reason);
+    db.prepare(
+      "DELETE FROM journal WHERE id NOT IN (SELECT id FROM journal ORDER BY id DESC LIMIT 500)",
+    ).run();
+    bb.realtime.publish("alert", { level, reason, threadId: threadId || null });
+    try {
+      await bb.sdk.plugins.callRpc({
+        pluginId: "push-notifications",
+        method: "notifications.send",
+        input: {
+          title: `Token Limiter · ${p.keyLabel}`,
+          body:
+            (level === "stop" && p.enforce
+              ? "Порог остановки: "
+              : "Предупреждение: ") + reason,
+          ...(threadId ? { threadId } : {}),
+        },
+        outputSchema: z.object({
+          ok: z.literal(true),
+          channels: z.array(z.string()),
+        }),
+      });
+    } catch {
+      bb.log.warn(
+        "Уведомление осталось в журнале Token Limiter; push недоступен",
+      );
+    }
+  }
+  async function threadDecision(id: string) {
+    const state = await bb.sdk.threads.context({ threadId: id });
+    const session = state.usage?.snapshot?.providerSessionId || null;
+    let context = state.usage?.usedTokens ?? null;
+    if (session) {
+      const latest = db
+        .prepare(
+          "SELECT input+write+read+output tokens,timestamp FROM calls WHERE session=? AND native=0 ORDER BY timestamp DESC LIMIT 1",
+        )
+        .get(session) as { tokens: number; timestamp: number } | undefined;
+      if (
+        latest &&
+        latest.timestamp >
+          Date.parse(state.usage?.snapshot?.capturedAt || "1970-01-01")
+      )
+        context = latest.tokens;
+    }
+    const calls = session ? aggregate("WHERE session=?", [session]).calls : 0;
+    return {
+      context,
+      session,
+      decision: decide(p, context, total(daily()), calls, quota),
+    };
+  }
+  async function writePolicy() {
+    const accountDecision = decide(p, null, total(daily()), 0, quota);
+    const sessionCalls = Object.fromEntries(
+      (
+        db
+          .prepare("SELECT session,count(*) n FROM calls GROUP BY session")
+          .all() as { session: string; n: number }[]
+      ).map((r) => [r.session, r.n]),
+    );
+    await atomic(join(stateDirectory, "policy.json"), {
+      updatedAt: Date.now(),
+      enabled: p.enabled && !policyError && !disposed,
+      enforce: p.enforce,
+      contextStop: p.contextStop,
+      sessionCallsStop: p.sessionCallsStop,
+      sessionCalls,
+      stopReasons:
+        accountDecision.level === "stop" ? accountDecision.reasons : [],
+      transcriptRoot,
+    });
+  }
+  async function installHooks() {
+    await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
+    const destination = join(stateDirectory, "hook.cjs");
+    // import.meta.url can point at dist/server.js after a managed install.
+    let source = fileURLToPath(new URL("./hook.cjs", import.meta.url));
+    try {
+      await copyFile(source, destination);
+    } catch {
+      source = fileURLToPath(new URL("../hook.cjs", import.meta.url));
+      await copyFile(source, destination);
+    }
+    const path = join(configDir(), "settings.json");
+    await mkdir(configDir(), { recursive: true, mode: 0o700 });
+    let cfg: Record<string, any> = {};
+    try {
+      cfg = JSON.parse(await readFile(path, "utf8"));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT")
+        throw new Error(
+          "Настройки Claude не изменены: не удалось прочитать JSON",
+        );
+    }
+    const command =
+      process.platform === "win32"
+        ? `node "${destination}"`
+        : `node '${destination.replace(/'/g, "'\\''")}'`;
+    const hooks = { ...(cfg.hooks || {}) };
+    for (const event of ["UserPromptSubmit", "PostToolUse", "SubagentStop"]) {
+      const entries = Array.isArray(hooks[event]) ? hooks[event] : [];
+      hooks[event] = [
+        ...entries.filter(
+          (x: any) =>
+            !x.hooks?.some(
+              (h: any) =>
+                typeof h.command === "string" &&
+                h.command
+                  .replace(/\\/g, "/")
+                  .includes("/bb-token-limiter/hook.cjs"),
+            ),
+        ),
+        { hooks: [{ type: "command", command, timeout: 5 }] },
+      ];
+    }
+    if (!cfg.hooks || JSON.stringify(cfg.hooks) !== JSON.stringify(hooks)) {
+      if (Object.keys(cfg).length)
+        await writeFile(
+          join(stateDirectory, "claude-settings.before-guard.json"),
+          JSON.stringify(cfg, null, 2),
+          { mode: 0o600, flag: "wx" },
+        ).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== "EEXIST") throw e;
+        });
+      await atomic(path, { ...cfg, hooks });
+    }
+    hookStatus = "установлен";
+  }
+  async function refresh(signal?: AbortSignal) {
+    if (running) return running;
+    running = (async () => {
+      scanState = await collector.scan(signal);
+      lastScan = Date.now();
+      if (Date.now() - lastQuotaAttempt >= 60000) {
+        lastQuotaAttempt = Date.now();
+        quota = await loadQuota(join(configDir(), ".credentials.json"));
+      }
+      if (disposed || signal?.aborted) return;
+      await writePolicy();
+      const global = decide(p, null, total(daily()), 0, quota);
+      await notify("account", global.level, global.reasons);
+      const list = await bb.sdk.threads.listRunning();
+      active.clear();
+      for (const item of list) {
+        if (signal?.aborted || disposed) break;
+        try {
+          const details = await bb.sdk.threads.get({ threadId: item.id });
+          const t = details;
+          if (t.providerId !== "claude-code") continue;
+          const info = await threadDecision(item.id);
+          active.set(item.id, { title: t.title || item.id, ...info });
+          await notify(
+            item.id,
+            info.decision.level,
+            info.decision.reasons,
+            item.id,
+          );
+          if (
+            p.enabled &&
+            p.enforce &&
+            !policyError &&
+            info.decision.level === "stop"
+          ) {
+            await bb.sdk.threads.stop({ threadId: item.id });
+            db.prepare(
+              "INSERT INTO journal(timestamp,level,thread,reason) VALUES(?,?,?,?)",
+            ).run(
+              Date.now(),
+              "stopped",
+              item.id,
+              info.decision.reasons.join("; "),
+            );
+          }
+        } catch {
+          bb.log.warn(
+            "Не удалось проверить или подтвердить остановку одного треда; проверка будет повторена",
+          );
+        }
+      }
+      await atomic(join(stateDirectory, "summary.json"), {
+        instanceId,
+        keyLabel: p.keyLabel,
+        accountGroup: p.accountGroup,
+        updatedAt: Date.now(),
+        daily: daily(),
+        all: aggregate(),
+        quota,
+      });
+      bb.realtime.publish("changed", { updatedAt: Date.now() });
+    })().finally(() => {
+      running = null;
+    });
+    return running;
+  }
+  bb.experimental_hooks.on("message.dispatch", async (ctx) => {
+    if (!p.enabled || !p.enforce) return { action: "proceed" };
+    const provider = ctx.thread.providerId || ctx.requestedExecution.providerId;
+    if (provider !== "claude-code") return { action: "proceed" };
+    if (
+      compacting.has(ctx.thread.id) ||
+      /^\/compact(?:\s|$)/.test(ctx.input.text.trim())
+    )
+      return { action: "proceed" };
+    if (policyError)
+      return {
+        action: "reject",
+        message: "Token Limiter: исправьте настройки: " + policyError,
+      };
+    const info = await threadDecision(ctx.thread.id);
+    if (info.decision.level === "stop") {
+      await notify(
+        "dispatch:" + ctx.thread.id,
+        "stop",
+        info.decision.reasons,
+        ctx.thread.id,
+      );
+      return {
+        action: "reject",
+        message:
+          "Token Limiter: " +
+          info.decision.reasons.join("; ") +
+          ". Откройте Token Limiter для настроек или сжатия контекста.",
+      };
+    }
+    return { action: "proceed" };
+  });
+  settings.onChange((next) => {
+    const old = configDir();
+    p = next;
+    validate();
+    settingsTask = settingsTask
+      .then(async () => {
+        if (disposed) return;
+        if (configDir() !== old) {
+          transcriptRoot = join(configDir(), "projects");
+          collector = new Collector(db, transcriptRoot);
+          lastQuotaAttempt = 0;
+          try {
+            if (!options.skipHookInstall) await installHooks();
+          } catch {
+            hookStatus = "hook install failed";
+          }
+        }
+        await writePolicy();
+        if (!disposed) bb.realtime.publish("changed", {});
+      })
+      .catch(() => {
+        /* A disposed generation must not publish or keep a rejected task. */
+      });
+  });
+  const dashboard = async () => {
+    let shared: unknown[] = [];
+    try {
+      const raw = await readFile(join(stateDirectory, "shared.json"), "utf8");
+      if (raw.length < 65536) {
+        const counter = z.object({
+          calls: number,
+          input: number,
+          write: number,
+          read: number,
+          output: number,
+        });
+        const parsed = z
+          .array(
+            z.object({
+              instanceId: z.string().max(100),
+              keyLabel: z.string().max(60),
+              accountGroup: z.string().max(80),
+              updatedAt: z.number().finite(),
+              daily: counter,
+            }),
+          )
+          .max(100)
+          .safeParse(JSON.parse(raw));
+        if (parsed.success) shared = parsed.data;
+      }
+    } catch {}
+    return {
+      policy: p,
+      policyError,
+      instanceId,
+      quota,
+      scan: { ...scanState, lastScan },
+      hookStatus,
+      daily: daily(),
+      all: aggregate(),
+      models: db
+        .prepare(
+          "SELECT model,count(*) calls,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls WHERE timestamp>=? GROUP BY model ORDER BY sum(output) DESC",
+        )
+        .all(Date.now() - 86400000),
+      sessions: db
+        .prepare(
+          "SELECT session, max(project) project,count(*) calls,sum(native) nativeCalls,sum(input) input,sum(write) write,sum(read) read,sum(output) output,max(timestamp) lastAt FROM calls WHERE timestamp>=? GROUP BY session ORDER BY sum(input+write+read+output) DESC LIMIT 50",
+        )
+        .all(Date.now() - 86400000),
+      active: [...active.entries()].map(([threadId, v]) => ({
+        threadId,
+        ...v,
+      })),
+      journal: db
+        .prepare("SELECT * FROM journal ORDER BY id DESC LIMIT 50")
+        .all(),
+      shared,
+      now: Date.now(),
+    };
+  };
+  bb.rpc.register(rpcContract, {
+    dashboard: () => dashboard(),
+    configure: async (next) => {
+      await settings.experimental_set(validatePolicy(next));
+      return p;
+    },
+    refresh: async () => {
+      await refresh();
+      return { ok: true };
+    },
+    compact: async ({ threadId }) => {
+      const t = await bb.sdk.threads.get({ threadId });
+      if (t.providerId !== "claude-code")
+        throw new Error("Выберите тред Claude");
+      compacting.add(threadId);
+      try {
+        await bb.sdk.threads.compact({ threadId });
+      } finally {
+        compacting.delete(threadId);
+      }
+      return { ok: true };
+    },
+  });
+  bb.cli.register({
+    name: "token-limiter",
+    summary: "Учёт Claude и пороги остановки",
+    commands: [
+      {
+        name: "status",
+        summary: "Статистика и текущие пороги",
+        usage: "bb token-limiter status --json",
+      },
+      {
+        name: "refresh",
+        summary: "Обновить учёт",
+        usage: "bb token-limiter refresh --json",
+      },
+    ],
+    async run(argv) {
+      if (argv.includes("refresh")) await refresh();
+      return { exitCode: 0, stdout: JSON.stringify(await dashboard()) };
+    },
+  });
+  bb.background.service("meter", {
+    async start(signal) {
+      try {
+        if (!options.skipHookInstall) await installHooks();
+      } catch {
+        hookStatus = "ошибка установки; активные треды контролируются через bb";
+        bb.log.warn(hookStatus);
+      }
+      while (!signal.aborted) {
+        try {
+          await refresh(signal);
+        } catch {
+          bb.log.warn("Учёт временно недоступен; повтор через 5 секунд");
+        }
+        try {
+          await sleep(5000, undefined, { signal });
+        } catch {
+          break;
+        }
+      }
+    },
+  });
+  bb.onDispose(async () => {
+    disposed = true;
+    if (running) await running.catch(() => {});
+    await settingsTask;
+    await atomic(join(stateDirectory, "policy.json"), {
+      enabled: false,
+      enforce: false,
+      updatedAt: Date.now(),
+    });
+  });
+}
+
+export default async function plugin(bb: BbPluginApi) {
+  return createPlugin(bb);
+}

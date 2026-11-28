@@ -1,0 +1,70 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { defaults } from "../domain";
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://localhost",
+});
+Object.defineProperties(globalThis, {
+  window: { value: dom.window, configurable: true },
+  document: { value: dom.window.document, configurable: true },
+  navigator: { value: dom.window.navigator, configurable: true },
+  HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+  Node: { value: dom.window.Node, configurable: true },
+});
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+test("dashboard renders real quota and edits validated user thresholds through RPC", async () => {
+  const { loadPluginApp, renderSlot } =
+    await import("@get-bb/plugin-sdk/testing/app");
+  const { fireEvent } = await import("@testing-library/react");
+  const app = await loadPluginApp(() => import("../app"));
+  let saved: any = null;
+  const data = {
+    policy: { ...defaults },
+    policyError: null,
+    instanceId: "fixture",
+    quota: {
+      checkedAt: Date.now(),
+      status: "ok",
+      windows: [{ name: "5 часов", percent: 42, resetsAt: null }],
+    },
+    scan: { pending: false, failed: 0, lastScan: Date.now() },
+    hookStatus: "установлен",
+    daily: { calls: 20, input: 100, write: 200, read: 300, output: 400 },
+    active: [],
+    shared: [],
+    journal: [],
+    sessions: [],
+  };
+  const slot = renderSlot(
+    app.navPanels[0],
+    { subPath: "" },
+    {
+      rpc: {
+        dashboard: () => data,
+        configure: (p: any) => {
+          saved = p;
+          return p;
+        },
+        refresh: () => ({ ok: true }),
+      },
+    },
+  );
+  try {
+    await slot.findByText("42%");
+    fireEvent.click(
+      slot.getByRole("button", { name: "Настройки", exact: true }),
+    );
+    const control = slot.getByLabelText(
+      "Контекст: остановка, токены",
+    ) as HTMLInputElement;
+    fireEvent.change(control, { target: { value: "120000" } });
+    fireEvent.click(slot.getByRole("button", { name: "Сохранить пороги" }));
+    await slot.findByText("Пороги сохранены и применены");
+    assert.equal(saved.contextStop, 120000);
+  } finally {
+    slot.lifecycle.unmount();
+    dom.window.close();
+  }
+});
