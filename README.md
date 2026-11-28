@@ -1,119 +1,120 @@
-# BBTokenLimiter
+# Token Limiter for BB
 
-A self-hosted **Claude Code usage meter and threshold guard for [bb](https://getbb.app)**.
+[English](README.md) · [Русский](README.ru.md)
 
-- Counts input, cache writes, cache reads and output separately, including native subagents.
-- Deduplicates repeated assistant content blocks and cloned transcript history by API message ID.
-- Displays the account's real five-hour and weekly subscription percentages, when Claude's authenticated usage endpoint is available. Percentages are **not inferred from tokens**.
-- User-configurable warning and stop thresholds for context, subscription utilization, rolling 24-hour tokens and model calls per session.
-- Named accounting keys per bb installation/container, plus optional administrator-only aggregation across installations.
-- Dashboard, **per-thread statistics by bb title/ID**, per-session breakdown, event journal, bb notifications, settings and CLI.
-- Thread statistics switch between rolling 24 hours and all recorded history, include native subagents, show the last stored context reading and keep separate bb child threads separate. Unknown session-to-thread links remain explicitly unmapped; totals are never guessed from folder names.
+**Claude Code and Codex usage, thread statistics and configurable limits for [BB](https://getbb.app).** By **Iurii Kononov** · MIT.
 
-**Initial provider support: Claude Code only.** Codex, OpenCode and other providers are not metered or stopped by this version.
+Connect a provider in BB and open Token Limiter. Accounts appear automatically: you do not need to create an “accounting key”, enter credentials again or find a configuration directory.
 
-## Installation
+## Features
 
-Requires bb **0.50.1** or later with Plugin SDK **0.6.157** or later and Node.js on the bb server. Install in the bb instance where Claude Code runs:
+- Real provider subscription windows, percentages and reset times. Unknown or stale usage is never presented as zero.
+- Claude and Codex account widgets in the overview and sidebar footer disclosures; BB renders the footer launchers as icons.
+- English / Russian interface, field help, responsive settings and recommended defaults.
+- Seven-day token charts, per-thread and per-session statistics, provider filters, event journal and BB notifications.
+- Separate input, cache write, cache read and output counters. Output already includes reported thinking/reasoning; it is not added twice.
+- Configurable context, subscription, rolling 24-hour token and per-session call thresholds.
+- A **Preview** page with synthetic Claude/Codex widgets, including exhausted, unavailable and stale states. Its compact percentage indicator and disabled reset button are design previews, not live account capabilities.
+
+The plugin is independent of the **Agent usage** display plugin. Account inventory and subscription observations come from the providers' public `provider-usage.v1` RPCs. Removing Agent usage does not remove those provider APIs.
+
+## Install
+
+Requires BB **0.50.1+**, Plugin SDK **0.6.157+** and Node.js on the BB host. Install where your agents run:
 
 ```sh
 bb plugin install git:https://github.com/yknnv/BBTokenLimiter.git
 ```
 
-For a local checkout:
+1. Sign in to Claude Code and/or Codex in **BB → Providers**.
+2. Open **Token Limiter → Overview**. Initial history import is incremental.
+3. Open **Settings** to choose English or Russian and review the defaults.
+4. Use the footer gauge or provider buttons to open account cards without leaving a thread.
+
+Your existing BB provider sessions and directories are used automatically. A custom path can be set under **Advanced**. Nothing in Advanced is required for a normal installation.
+
+## Defaults and help
+
+| Field                              |       Warning |           Stop |
+| ---------------------------------- | ------------: | -------------: |
+| Conversation context               | 80,000 tokens | 100,000 tokens |
+| Subscription window                |           80% |            95% |
+| Rolling 24-hour local token budget |           Off |            Off |
+| Calls per session                  |             — |            Off |
+
+The interface labels these recommended defaults beside each control. They are conservative plugin defaults, **not the model's context limit**. Adapt them to your models and workload.
+
+`0` disables an individual threshold. Warning must be below stop when both are enabled. Settings apply without a restart. Monitoring and Claude enforcement start enabled. Existing over-limit Claude threads can therefore be stopped after installation. Disable **Stop at thresholds** to observe and warn only.
+
+Codex statistics and account discovery are automatic; **Apply stops to Codex** starts **off**, including for upgrades. Review context thresholds before enabling it. Stopping a Codex Goal pauses that Goal.
+
+The daily budget is a **rolling** 24-hour sum of input, cache and output tokens, checked separately per provider on this BB instance. It is not money or subscription allowance. A metered call is not a tool invocation; Codex calls represent unique reported usage increments, which may not equal HTTP requests.
+
+The in-app **Help** explains every threshold, measurement, directory override, account/instance distinction and stopping limitation.
+
+## Accounts, instances and privacy of attribution
+
+Accounts are discovered from the provider's resource inventory. Display emails and administrator labels are never used to merge quota identities. Multiple resources remain separate. When several accounts of one provider are present and thread-to-account routing is ambiguous, account quota stops are disabled rather than applied to the wrong thread. Local context and token thresholds still work.
+
+Historical tokens belong to local sessions and BB threads. The plugin does **not** claim that all recorded history belongs to the account currently signed in. Changing an account does not relabel old usage. Shared subscription percentages must not be added together.
+
+Earlier versions called BB instances “accounting keys”. Names such as `yu`, `kate`, `leo` and `shared-claude` were private deployment choices, not built-in accounts or required setup. They have no role in provider authentication. Existing values remain under Advanced for administrator export compatibility; normal users see actual provider accounts.
+
+## Collection and stopping
+
+- Claude: scans `CLAUDE_CONFIG_DIR` or `~/.claude`, deduplicating usage by assistant message ID. Native Claude subagent usage stays with its root session.
+- Codex: scans `CODEX_HOME` or `~/.codex` (`sessions` and `archived_sessions`). Cumulative increments are deduplicated; cached input is subtracted from total input. Replayed fork history before the fork start is not charged again.
+- BB child threads stay separate. Retained BB identities link historical sessions to thread titles. Unmatched usage stays in a visible **unmapped** total. Native Codex sessions without a retained BB identity may remain unmapped; the plugin does not guess their parent or sum guessed parent/child usage.
+- New BB dispatches are checked before sending; active threads are checked about every five seconds. Claude also has local command hooks before prompts and after tools/subagents. Codex uses BB-level checks. External CLI processes are not stopped by BB thread checks.
+- Already-dispatched requests can finish. This is a threshold guard, **not a guaranteed billing cap**. A stop is confirmed only after BB reports the thread no longer running. BB explicit policy overrides can bypass dispatch hooks.
+- Subscription observations older than five minutes or past their reset time are not used for stops. Failed readings, authentication errors and rate limits remain unknown. Context and local counters continue to work.
+- Refresh uses the provider-owned cache; it does not issue model requests. On older installations without resource APIs, Claude's existing local OAuth usage adapter is a fallback, with persisted cache/backoff. It sends the token only to Anthropic's usage endpoint and never returns credentials to the frontend.
+
+Manual `/compact` remains allowed for Claude recovery and itself consumes allowance. Native Claude hooks may require resuming an existing session once after installation. A missing/stale hook policy fails open after 30 seconds. The hook path assumes one BB installation per OS home; use separate OS users/container homes for isolated installations.
+
+The current public usage API has no reset inventory or reset action. **Use a reset** is therefore disabled and explicitly demo-only in Preview. Live widgets never invent available resets.
+
+## Optional administrator summaries
+
+Each instance keeps its own random persistent ID and settings. Advanced **BB instance name** is only a display label, not an API key or account selector. The legacy group is retained for existing exports and does not determine account limits.
+
+An installation writes `~/.local/share/bb-token-limiter/summary.json`. An administrator can combine trusted summaries into their own `shared.json`:
 
 ```sh
-npm ci --include=dev
-npm run typecheck
-npm test
-bb plugin build
-bb plugin install path:/absolute/path/to/BBTokenLimiter
-```
-
-Open **Token Limiter** in bb's sidebar, then **Settings**. The plugin settings are also available under Settings → Installed plugins → Token Limiter.
-
-## Defaults
-
-| Setting | Warning | Stop |
-|---|---:|---:|
-| Context tokens | 80,000 | 100,000 |
-| Subscription utilization, per reported window | 80% | 95% |
-| Rolling 24-hour tokens | Disabled | Disabled |
-| Model calls per Claude session | — | Disabled |
-
-`0` disables an individual threshold. Warning must be below stop when both are enabled. Changes apply without restarting bb. **Enforcement is on by default**: an existing over-limit Claude session may be stopped after installation. Turn enforcement off for observation-only use. Notifications remain on when observing.
-
-Tokens in the rolling budget are the sum of input, cache writes, cache reads and output. Cache tokens have different economics from output. This budget is a local accounting convention, not a subscription allowance or a monetary budget.
-
-## How stopping works
-
-1. A bb dispatch hook refuses subsequent Claude messages when the last reported context/account/session counters exceed a stop threshold.
-2. A background meter reconciles running Claude threads every five seconds and requests `threads.stop`. A stop is recorded as confirmed only after bb acknowledges it.
-3. Command hooks in Claude's user settings check before a user prompt and after tool use, including native subagent sessions. They read a local policy snapshot and the most recent transcript usage, without a model call.
-
-**This is a threshold guard, not an exact per-request firewall or a guaranteed spending cap.** Already-dispatched requests can finish. Usage is observed after the provider reports it; a large prompt, result or parallel worker can overshoot. bb's explicit policy overrides can bypass dispatch hooks. Child processes/independent bb servers are not all recursively killed by stopping one thread. Native hooks are loaded by Claude Code, so an existing session may need to be stopped and resumed once after installation to load them.
-
-A stale/missing native-hook policy fails open after 30 seconds. Missing context is unknown, not zero. Subscription readings older than five minutes, expired windows, 401/429 failures and unavailable data do not trigger subscription stops. Context and local token thresholds continue to work. A failed measurement is shown as unavailable.
-
-Manual compaction is allowed as a recovery operation. Compaction itself uses Claude and can consume allowance. It is not a way to bypass the account's own provider limit.
-
-## Subscription access
-
-Set **Claude config directory** for a custom path; otherwise `CLAUDE_CONFIG_DIR` or `~/.claude` is used. The plugin reads the existing Claude configuration directory’s `.credentials.json` OAuth access token **locally**, and sends it only to `https://api.anthropic.com/api/oauth/usage`. It does not refresh or export the token, save its value or print it in errors. This provider endpoint is best-effort and can change. Successful readings are persisted across reloads; normal polls are at least two minutes apart with per-instance jitter. Errors use exponential backoff, starting at five minutes for HTTP 429. A failed poll keeps the last successful percentage and its original timestamp, visibly marked; stale values are not used for stops. The adapter reads the Claude credential file and, for the standard macOS configuration, falls back to the `Claude Code-credentials` Keychain item through the system `security` utility. A locked or denied Keychain, nonstandard credential-store-only logins and unsupported storage layouts can report subscription usage as unavailable. Token metering still works where transcripts are present.
-
-API keys do not provide a Claude subscription percentage. If several containers use the same subscription, they see the same account percentage: **do not add those percentages together**. Consumption from claude.ai or other machines can affect the reported percentage but will not appear in local transcript totals.
-
-## Accounting keys and multiple containers
-
-Each installation has a persistent random `instanceId`. Set a human-readable `keyLabel` such as `work`, `personal` or `team-a`, and an `accountGroup` identifying the subscription it uses. These are **accounting labels**, not API credentials. Renaming a label does not erase historical usage. One installation meters its Claude transcript tree; it cannot identify which of multiple API credentials was used inside the same transcript tree.
-
-Histories and credentials stay isolated. Each installation writes only a small counter summary to:
-
-```
-~/.local/share/bb-token-limiter/summary.json
-```
-
-For an administrator's combined Keys page, use `scripts/aggregate.mjs` with trusted local paths to summaries and write the result to that administrator installation's `~/.local/share/bb-token-limiter/shared.json`:
-
-```sh
-node scripts/aggregate.mjs \
-  --output /path/to/admin/shared.json \
+python3 scripts/aggregate.py --output /path/to/admin/shared.json \
   /path/to/first/summary.json /path/to/second/summary.json
 ```
 
-A Python 3 equivalent is available as `python3 scripts/aggregate.py --output /path/to/admin/shared.json /path/to/first/summary.json /path/to/second/summary.json`. The Python helper keeps the previous aggregate if any source is invalid. Schedule either command externally if desired. The script exports only sanitized counters, reported subscription percentages/reset times, key labels and subscription-group labels. It never exports sessions, paths, chats, OAuth tokens or API keys. Do not mount other users' home directories into a bb container just to aggregate counters. Other users can independently edit their own installation's thresholds; this plugin does not provide centrally locked organization policies.
+`node scripts/aggregate.mjs` is equivalent. Schedule outside BB if needed. Only sanitized instance labels, counters and subscription windows are shared: no emails, sessions, paths, thread titles, prompts, credentials or chats. Other users' home directories need not be mounted into the administrator's container. These summaries are shown as **Connected BB instances**, separate from provider accounts. Thresholds are local, not centrally locked organizational policy.
 
-## Storage, privacy and removal
+## Storage and removal
 
-- Token counters and scan cursors: bb-managed plugin SQLite database.
-- Runtime policy, the local command hook and exported summary: `~/.local/share/bb-token-limiter/`, mode 0700/0600 where supported.
-- The plugin merges only its own entries into `~/.claude/settings.json`, preserving other hooks/settings and saving a mode-0600 first backup before a change. It never edits project instructions or prompts.
-- No prompt text, tool output, credentials or transcript contents are copied into the plugin database. Session IDs, bb thread IDs/titles, model IDs, project paths, timestamps and token counters are stored for local reporting.
-- Notifications use bb's installed push-notifications plugin. No Telegram bot or webhook credentials are bundled; independently configured bb notification channels receive alerts.
-- Disabling/unloading the plugin disables its local policy. The inert hook entries can remain in Claude's settings; remove only entries whose command contains `/bb-token-limiter/hook.cjs` (or the corresponding Windows path) for full cleanup. Do not restore an old settings backup over newer unrelated changes.
-- Initial import is incremental; incomplete import and unreadable files are visible. Original transcript deletion does not delete previously collected counters.
+The BB-managed SQLite database stores counters, cursors, session/thread IDs and titles, model IDs, project paths and timestamps. It does not store prompt bodies, tool output or credentials. No plugin analytics are sent.
 
-The current native-hook policy path assumes one metered bb installation per OS home directory; separate OS users or container homes keep multiple instances isolated. The scanner does not follow symlinks. Log records larger than four MiB are skipped and flagged as partial coverage.
+Runtime policy, hook and export files live under `~/.local/share/bb-token-limiter/` with restrictive permissions where supported. The plugin preserves unrelated Claude settings/hooks and saves a first backup before merging its hook entries. It does not edit project prompts or instructions.
 
-## CLI
+Disabling/unloading disables the local policy. For full cleanup, remove only Claude hook entries containing `/bb-token-limiter/hook.cjs` (or the Windows equivalent); do not overwrite newer unrelated settings with an old backup. Removing original logs does not delete already collected counters.
+
+Scans are incremental and bounded, do not follow symlinks, and visibly flag unreadable or oversized records. Records over four MiB can be skipped, so coverage may be partial. Empty installations are valid and show an onboarding state. BB's configured push-notifications plugin delivers alerts; no Telegram/webhook credentials are bundled.
+
+## CLI and development
 
 ```sh
 bb token-limiter status --json
 bb token-limiter refresh --json
-bb plugin config token-limiter set contextWarn 80000
+bb plugin config token-limiter set language ru
 bb plugin config token-limiter set contextStop 100000
 bb plugin config token-limiter set enforce false
 ```
-
-## Development and verification
 
 ```sh
 npm ci --include=dev
 npm test
 npm run typecheck
 bb plugin build
+bb plugin install path:/absolute/path/to/BBTokenLimiter
 ```
 
-Tests cover threshold transitions, disabled controls, stale/reset quota windows, real provider data parsing, native-hook blocking, compaction recovery, duplicate/copy accounting, partial log writes and nested subagent records. Tests use synthetic usage and credentials and do not call models.
+Fixture previews: `npx tsx scripts/render-preview.ts /absolute/output/directory`. Generated previews contain synthetic accounts, no private deployment data. They are static captures of real UI components, not connected dashboards.
 
-MIT licensed. See [LICENSE](LICENSE). This is an independent community plugin, not an Anthropic or bb product.
+This is an independent community plugin, not an Anthropic, OpenAI or BB product. See [LICENSE](LICENSE).

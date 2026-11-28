@@ -21,7 +21,7 @@ test("dashboard renders real quota and edits validated user thresholds through R
   const app = await loadPluginApp(() => import("../app"));
   let saved: any = null;
   const data = {
-    policy: { ...defaults },
+    policy: { ...defaults, language: "ru" },
     policyError: null,
     instanceId: "fixture",
     quota: {
@@ -81,6 +81,16 @@ test("dashboard renders real quota and edits validated user thresholds through R
   );
   try {
     await slot.findByText("42%");
+    fireEvent.click(
+      await slot.findByRole("button", { name: "Предпросмотр", exact: true }),
+    );
+    await slot.findAllByText("100%");
+    assert.ok(
+      slot
+        .getByRole("button", { name: /Использовать сброс/ })
+        .hasAttribute("disabled"),
+    );
+    assert.ok(slot.getByText(/демонстрационные данные/));
     fireEvent.click(slot.getByRole("button", { name: "Треды", exact: true }));
     await slot.findByText("Thread usage fixture");
     assert.equal(
@@ -98,9 +108,17 @@ test("dashboard renders real quota and edits validated user thresholds through R
       "Контекст: остановка, токены",
     ) as HTMLInputElement;
     fireEvent.change(control, { target: { value: "120000" } });
-    fireEvent.click(slot.getByRole("button", { name: "Сохранить пороги" }));
-    await slot.findByText("Пороги сохранены и применены");
+    fireEvent.click(slot.getByRole("button", { name: "Сохранить настройки" }));
+    await slot.findByText("Настройки сохранены и применены");
     assert.equal(saved.contextStop, 120000);
+    fireEvent.change(slot.getByLabelText("Language / Язык"), {
+      target: { value: "en" },
+    });
+    await slot.findByText("Save settings");
+    assert.ok(slot.getByText("Subscription usage"));
+    fireEvent.click(slot.getByRole("button", { name: "Help", exact: true }));
+    await slot.findByText("How do I get started?");
+    assert.ok(slot.getByText(/What were/));
   } finally {
     slot.lifecycle.unmount();
     dom.window.close();

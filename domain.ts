@@ -7,6 +7,9 @@ export type Usage = {
 };
 export const total = (u: Usage) => u.input + u.write + u.read + u.output;
 export type Policy = {
+  language: "en" | "ru";
+  codexConfigDir: string;
+  codexEnforce: boolean;
   claudeConfigDir: string;
   enabled: boolean;
   enforce: boolean;
@@ -21,6 +24,9 @@ export type Policy = {
   sessionCallsStop: number;
 };
 export const defaults: Policy = {
+  language: "en",
+  codexConfigDir: "",
+  codexEnforce: false,
   claudeConfigDir: "",
   enabled: true,
   enforce: true,
@@ -46,6 +52,7 @@ export function decide(
   now = Date.now(),
 ): Decision {
   if (!p.enabled) return { level: "ok", reasons: [] };
+  const ru = p.language === "ru";
   const stops: string[] = [],
     warns: string[] = [];
   const check = (value: number, warn: number, stop: number, label: string) => {
@@ -57,15 +64,20 @@ export function decide(
       context,
       p.contextWarn,
       p.contextStop,
-      `Контекст: ${Math.round(context).toLocaleString("ru")} токенов`,
+      `${ru ? "Контекст" : "Context"}: ${Math.round(context).toLocaleString(p.language)} ${ru ? "токенов" : "tokens"}`,
     );
   check(
     daily,
     p.dailyWarn,
     p.dailyStop,
-    `Расход за 24 ч: ${daily.toLocaleString("ru")} токенов`,
+    `${ru ? "Расход за 24 ч" : "24-hour usage"}: ${daily.toLocaleString(p.language)} ${ru ? "токенов" : "tokens"}`,
   );
-  check(calls, 0, p.sessionCallsStop, `Обращений в сессии: ${calls}`);
+  check(
+    calls,
+    0,
+    p.sessionCallsStop,
+    `${ru ? "Обращений в сессии" : "Session calls"}: ${calls}`,
+  );
   if (now - quota.checkedAt < 300000)
     for (const w of quota.windows) {
       if (w.resetsAt && Date.parse(w.resetsAt) <= now) continue;
@@ -73,7 +85,7 @@ export function decide(
         w.percent,
         p.quotaWarn,
         p.quotaStop,
-        `${w.name}: ${w.percent}% подписки`,
+        `${w.name}: ${w.percent}% ${ru ? "подписки" : "subscription usage"}`,
       );
     }
   return {
@@ -120,6 +132,12 @@ export function validatePolicy(p: Policy) {
   ])
     if (w && s && w >= s)
       throw new Error("Порог предупреждения должен быть ниже порога остановки");
+  if (
+    p.codexConfigDir &&
+    !p.codexConfigDir.startsWith("/") &&
+    !/^[A-Za-z]:[\\/]/.test(p.codexConfigDir)
+  )
+    throw new Error("Codex directory must be an absolute path");
   if (
     p.claudeConfigDir.length > 4096 ||
     (p.claudeConfigDir &&

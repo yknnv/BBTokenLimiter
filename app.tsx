@@ -1,729 +1,1183 @@
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type FormEvent,
-  type CSSProperties,
-} from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { definePluginApp, useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
-import { defaults, type Policy } from "./domain";
-const n = (v: number) => (Number.isFinite(v) ? v.toLocaleString("ru") : "—");
-const date = (v: string | number) => new Date(v).toLocaleString("ru");
-const card: CSSProperties = {
-  border: "1px solid var(--border)",
-  borderRadius: 12,
-  padding: 18,
-  background: "var(--card)",
-  minWidth: 0,
-};
-const button: CSSProperties = {
-  border: "1px solid var(--border)",
-  borderRadius: 7,
-  padding: "8px 12px",
-  background: "var(--secondary)",
-  color: "var(--foreground)",
-  cursor: "pointer",
-};
-const inputStyle: CSSProperties = {
-  width: "100%",
-  minHeight: 36,
-  border: "1px solid var(--border)",
-  borderRadius: 6,
-  padding: "7px 10px",
-  background: "var(--background)",
-  color: "var(--foreground)",
-};
-function Meter({
-  value,
-  label,
-  stale = false,
-}: {
-  value: number;
-  label: string;
-  stale?: boolean;
-}) {
-  return (
-    <div style={{ margin: "12px 0" }}>
-      <div
-        style={{ display: "flex", justifyContent: "space-between", gap: 12 }}
-      >
-        <span>{label}</span>
-        <strong>
-          {n(value)}%{stale ? " · устарело" : ""}
-        </strong>
-      </div>
-      <div
-        style={{
-          height: 7,
-          background: "var(--muted)",
-          borderRadius: 8,
-          marginTop: 6,
-        }}
-      >
-        <div
-          style={{
-            width: Math.min(value, 100) + "%",
-            height: 7,
-            borderRadius: 8,
-            background:
-              value >= 95 ? "#dc654f" : value >= 80 ? "#dbad3d" : "#57aa86",
-          }}
-        />
-      </div>
-    </div>
-  );
-}
-function UsageGuard() {
+import { defaults, total, type Policy } from "./domain";
+import {
+  AccountWidget,
+  Mark,
+  demoAccounts,
+  providerName,
+  text,
+  type Lang,
+} from "./widgets";
+import type { Account } from "./accounts";
+import { styles } from "./styles";
+function useDashboard() {
   const rpc = useRpc<typeof rpcContract>();
   const [data, setData] = useState<any>(null),
-    [error, setError] = useState(""),
-    [pending, setPending] = useState(false),
-    [tab, setTab] = useState("overview");
-  const [threadFilter, setThreadFilter] = useState("");
-  const [threadPeriod, setThreadPeriod] = useState<"day" | "all">("day");
-  const [policy, setPolicy] = useState<Policy>({ ...defaults }),
-    [dirty, setDirty] = useState(false),
-    [message, setMessage] = useState("");
+    [error, setError] = useState(false),
+    [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try {
-      const result = await rpc.call("dashboard");
-      setData(result);
-      setError("");
+      setData(await rpc.call("dashboard"));
+      setError(false);
     } catch {
-      setError(
-        "Не удалось загрузить Token Limiter. Проверьте состояние плагина.",
-      );
+      setError(true);
     }
   }, [rpc]);
   useEffect(() => {
     void load();
-    const timer = setInterval(() => void load(), 10000);
-    return () => clearInterval(timer);
+    const id = setInterval(() => void load(), 10000);
+    return () => clearInterval(id);
   }, [load]);
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      await rpc.call("refresh");
+      await load();
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { rpc, data, error, busy, refresh, load };
+}
+function accountsOf(data: any): Account[] {
+  if (data?.accounts?.length) return data.accounts;
+  if (data?.quota?.windows?.length)
+    return [
+      {
+        id: "legacy-claude",
+        provider: "claude-code",
+        label: "Claude Code",
+        email: null,
+        plan: null,
+        status: data.quota.status,
+        observedAt: data.quota.checkedAt || null,
+        windows: data.quota.windows.map((w: any, i: number) => ({
+          id: String(i),
+          kind: i === 0 ? "five-hour" : i === 1 ? "weekly" : "custom",
+          label: w.name,
+          usedPercent: w.percent,
+          resetsAt: w.resetsAt,
+        })),
+      },
+    ];
+  return [];
+}
+export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
+  const t = (en: string, ru: string) => text(lang, en, ru);
+  const now = Math.floor(Date.now() / 86400000) * 86400000;
+  const days = Array.from({ length: 7 }, (_, i) => now - (6 - i) * 86400000);
+  const sums = days.map((day) =>
+    ["claude-code", "codex"].map((provider) =>
+      rows
+        .filter(
+          (r) =>
+            r.provider === provider && r.hour >= day && r.hour < day + 86400000,
+        )
+        .reduce((s, r) => s + total(r), 0),
+    ),
+  );
+  const max = Math.max(1, ...sums.map((a) => a[0] + a[1]));
+  const nf = new Intl.NumberFormat(lang, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  });
+  return (
+    <div>
+      <div className="tl-legend">
+        <span style={{ "--series": "#a393f4" } as any}>Claude Code</span>
+        <span style={{ "--series": "#67c6a3" } as any}>Codex</span>
+        <small>
+          {t(
+            "All tokens, including cache · UTC days",
+            "Все токены, включая кэш · дни UTC",
+          )}
+        </small>
+      </div>
+      <svg
+        className="tl-chart"
+        viewBox="0 0 700 190"
+        role="img"
+        aria-label={t(
+          "Token usage over the last 7 days",
+          "Расход токенов за последние 7 дней",
+        )}
+      >
+        {[0, 0.5, 1].map((v) => (
+          <g key={v}>
+            <line
+              x1="48"
+              x2="698"
+              y1={155 - v * 125}
+              y2={155 - v * 125}
+              stroke="currentColor"
+              opacity=".09"
+            />
+            <text
+              x="0"
+              y={159 - v * 125}
+              fill="currentColor"
+              opacity=".6"
+              fontSize="11"
+            >
+              {nf.format(max * v)}
+            </text>
+          </g>
+        ))}
+        {days.map((day, i) => {
+          const x = 70 + i * 90;
+          const heights = sums[i].map((v) => (v / max) * 125);
+          return (
+            <g key={day}>
+              <title>
+                {new Date(day).toLocaleDateString(lang, { timeZone: "UTC" }) +
+                  ": Claude " +
+                  nf.format(sums[i][0]) +
+                  ", Codex " +
+                  nf.format(sums[i][1])}
+              </title>
+              <rect
+                x={x}
+                y={155 - heights[0]}
+                width="40"
+                height={heights[0]}
+                rx="3"
+                fill="#a393f4"
+              />
+              <rect
+                x={x}
+                y={155 - heights[0] - heights[1]}
+                width="40"
+                height={heights[1]}
+                rx="3"
+                fill="#67c6a3"
+              />
+              <text
+                x={x + 20}
+                y="180"
+                fill="currentColor"
+                textAnchor="middle"
+                fontSize="11"
+                opacity=".65"
+              >
+                {new Date(day).toLocaleDateString(lang, {
+                  weekday: "short",
+                  timeZone: "UTC",
+                })}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      {!rows.length && (
+        <small>
+          {t(
+            "No measurements yet. The chart fills automatically.",
+            "Измерений пока нет. График заполнится автоматически.",
+          )}
+        </small>
+      )}
+    </div>
+  );
+}
+export function WidgetPreview({ lang }: { lang: Lang }) {
+  const t = (en: string, ru: string) => text(lang, en, ru);
+  const accounts = demoAccounts();
+  return (
+    <div className="tl-stack">
+      <div className="tl-notice">
+        {t(
+          "Design preview · demonstration data, not your usage. Reset actions are not exposed by the current provider API.",
+          "Предпросмотр дизайна · демонстрационные данные, не ваш расход. Текущий API провайдера не предоставляет действие сброса.",
+        )}
+      </div>
+      <div className="tl-grid">
+        <section className="tl-stack">
+          <h2>{t("Expanded sidebar widgets", "Раскрытые виджеты сайдбара")}</h2>
+          <div className="tl-preview-shell">
+            <div className="tl-stack">
+              {accounts.map((a) => (
+                <AccountWidget
+                  key={a.id}
+                  account={a}
+                  lang={lang}
+                  onRefresh={() => {}}
+                  onClose={() => {}}
+                  demoResets={a.provider === "codex" ? 2 : undefined}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
+        <section className="tl-stack">
+          <h2>{t("Compact footer preview", "Компактный виджет внизу")}</h2>
+          <div>
+            <div className="tl-compact-preview">
+              <span>▥</span>
+              <span>57%</span>
+              <span>+1</span>
+              <span>↻</span>
+            </div>
+          </div>
+          <p className="muted">
+            {t(
+              "The footer button opens these account cards. The compact percentage is a design preview; BB currently renders registered footer controls as icons.",
+              "Кнопка внизу открывает карточки аккаунтов. Компактный процент — пример дизайна: текущий API BB выводит зарегистрированные кнопки как иконки.",
+            )}
+          </p>
+          <h2>{t("Unavailable measurement", "Недоступное измерение")}</h2>
+          <AccountWidget
+            account={{
+              ...accounts[0],
+              id: "unavailable",
+              status: "error",
+              windows: [],
+              observedAt: null,
+            }}
+            lang={lang}
+          />
+          <h2>{t("Stale measurement", "Устаревшее измерение")}</h2>
+          <AccountWidget
+            account={{
+              ...accounts[1],
+              id: "stale",
+              observedAt: Date.now() - 3600000,
+            }}
+            lang={lang}
+          />
+        </section>
+      </div>
+    </div>
+  );
+}
+function Footer({
+  dismiss,
+  provider,
+}: {
+  dismiss: () => void;
+  provider?: string;
+}) {
+  const { data, error, busy, refresh } = useDashboard();
+  const lang: Lang = data?.policy?.language || "en";
+  const accounts = accountsOf(data).filter(
+    (a) => !provider || a.provider === provider,
+  );
+  return (
+    <div className="tl tl-footer">
+      <style>{styles}</style>
+      <div className="tl-stack">
+        {accounts.map((a) => (
+          <AccountWidget
+            key={a.id}
+            account={a}
+            lang={lang}
+            onRefresh={() => void refresh()}
+            onClose={dismiss}
+            busy={busy}
+          />
+        ))}
+        {!accounts.length && (
+          <div className="tl-card">
+            <div className="tl-row">
+              <h2>Token Limiter</h2>
+              <button
+                onClick={dismiss}
+                aria-label={text(lang, "Close", "Закрыть")}
+              >
+                ×
+              </button>
+            </div>
+            <p className="muted">
+              {text(
+                lang,
+                error
+                  ? "Could not load usage."
+                  : "Connect Claude or Codex in BB → Providers.",
+                error
+                  ? "Не удалось загрузить расход."
+                  : "Подключите Claude или Codex в BB → Providers.",
+              )}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+function ClaudeFooter(props: { dismiss: () => void }) {
+  return <Footer {...props} provider="claude-code" />;
+}
+function CodexFooter(props: { dismiss: () => void }) {
+  return <Footer {...props} provider="codex" />;
+}
+function UsageGuard() {
+  const { rpc, data, error, busy, refresh, load } = useDashboard();
+  const [tab, setTab] = useState("overview"),
+    [policy, setPolicy] = useState<Policy>({ ...defaults }),
+    [dirty, setDirty] = useState(false),
+    [saving, setSaving] = useState(false),
+    [message, setMessage] = useState(""),
+    [filter, setFilter] = useState(""),
+    [period, setPeriod] = useState("day"),
+    [provider, setProvider] = useState("all");
   useEffect(() => {
-    if (data && !dirty) setPolicy(data.policy);
+    if (data && !dirty) setPolicy({ ...defaults, ...data.policy });
   }, [data, dirty]);
-  const change = <K extends keyof Policy>(key: K, value: Policy[K]) => {
-    setPolicy((p) => ({ ...p, [key]: value }));
+  const lang = policy.language;
+  const t = (en: string, ru: string) => text(lang, en, ru),
+    n = (v: number) =>
+      Number.isFinite(v) ? new Intl.NumberFormat(lang).format(v) : "—";
+  const change = <K extends keyof Policy>(k: K, v: Policy[K]) => {
+    setPolicy((p) => ({ ...p, [k]: v }));
     setDirty(true);
     setMessage("");
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    setPending(true);
+    setSaving(true);
     try {
       await rpc.call("configure", policy);
       setDirty(false);
-      setMessage("Пороги сохранены и применены");
-      await load();
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Не удалось сохранить");
-    } finally {
-      setPending(false);
-    }
-  };
-  const refresh = async () => {
-    setPending(true);
-    try {
-      await rpc.call("refresh");
+      setMessage(
+        t("Settings saved and applied", "Настройки сохранены и применены"),
+      );
       await load();
     } catch {
-      setError("Не удалось обновить данные");
+      setMessage(
+        t(
+          "Could not save. Warning must be below stop; use non-negative integers.",
+          "Не удалось сохранить. Предупреждение должно быть ниже остановки; вводите целые числа от 0.",
+        ),
+      );
     } finally {
-      setPending(false);
+      setSaving(false);
     }
   };
+  const accounts = accountsOf(data);
+  const usage = data?.daily || {
+    calls: 0,
+    input: 0,
+    write: 0,
+    read: 0,
+    output: 0,
+  };
+  const switchField = (
+    key: "enabled" | "enforce" | "codexEnforce",
+    title: string,
+    help: string,
+  ) => (
+    <label className="tl-switch">
+      <span>
+        <strong>{title}</strong>
+        <small>{help}</small>
+      </span>
+      <input
+        type="checkbox"
+        checked={policy[key]}
+        onChange={(e) => change(key, e.target.checked)}
+      />
+    </label>
+  );
+  const numField = (
+    key:
+      | "contextWarn"
+      | "contextStop"
+      | "quotaWarn"
+      | "quotaStop"
+      | "dailyWarn"
+      | "dailyStop"
+      | "sessionCallsStop",
+    title: string,
+  ) => (
+    <label className="tl-field">
+      <span>{title}</span>
+      <input
+        aria-label={title}
+        type="number"
+        min="0"
+        max={key.startsWith("quota") ? 100 : 1e12}
+        step="1"
+        required
+        value={policy[key]}
+        onChange={(e) => change(key, Number(e.target.value))}
+      />
+      <small className="tl-recommend">
+        {t("Recommended: ", "Рекомендуется: ")}
+        {defaults[key] === 0 ? t("off (0)", "выкл. (0)") : n(defaults[key])}
+        {key.startsWith("quota") && defaults[key] !== 0 ? "%" : ""}
+      </small>
+    </label>
+  );
+  const tabs = [
+    ["overview", t("Overview", "Обзор")],
+    ["accounts", t("Accounts", "Аккаунты")],
+    ["threads", t("Threads", "Треды")],
+    ["sessions", t("Sessions", "Сессии")],
+    ["events", t("Events", "События")],
+    ["settings", t("Settings", "Настройки")],
+    ["help", t("Help", "Справка")],
+    ["preview", t("Preview", "Предпросмотр")],
+  ];
   return (
-    <main
-      style={{
-        padding: "24px 18px",
-        maxWidth: 1120,
-        margin: "0 auto",
-        color: "var(--foreground)",
-        fontSize: 14,
-        lineHeight: 1.5,
-      }}
-    >
-      <header
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 16,
-          flexWrap: "wrap",
-        }}
-      >
-        <div>
-          <h1 style={{ fontSize: 25, fontWeight: 650, margin: 0 }}>
-            Token Limiter
-          </h1>
-          <p style={{ color: "var(--muted-foreground)", margin: "5px 0" }}>
-            Расход Claude Code и контроль порогов
-          </p>
+    <main className="tl tl-main">
+      <style>{styles}</style>
+      <header className="tl-head">
+        <div className="tl-brand">
+          <Mark />
+          <div>
+            <h1>Token Limiter</h1>
+            <p>
+              {t(
+                "Claude & Codex · usage, context and limits",
+                "Claude и Codex · расход, контекст и лимиты",
+              )}
+            </p>
+          </div>
         </div>
-        <button
-          style={button}
-          disabled={pending}
-          onClick={() => void refresh()}
-        >
-          Обновить
+        <button disabled={busy} onClick={() => void refresh()}>
+          {busy ? t("Refreshing…", "Обновление…") : t("Refresh", "Обновить")}
         </button>
       </header>
-      <nav
-        aria-label="Разделы Token Limiter"
-        style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "20px 0" }}
-      >
-        {[
-          ["overview", "Обзор"],
-          ["keys", "Ключи"],
-          ["threads", "Треды"],
-          ["sessions", "Сессии"],
-          ["journal", "События"],
-          ["settings", "Настройки"],
-        ].map(([id, label]) => (
+      <nav className="tl-nav" aria-label="Token Limiter">
+        {tabs.map(([id, label]) => (
           <button
             key={id}
-            style={{
-              ...button,
-              fontWeight: tab === id ? 700 : 400,
-              background: tab === id ? "var(--accent)" : "transparent",
-            }}
+            aria-current={tab === id ? "page" : undefined}
             onClick={() => setTab(id)}
           >
             {label}
           </button>
         ))}
       </nav>
+      <div className="tl-status">
+        <span
+          className="tl-dot"
+          style={{ background: policy.enabled ? "#67c6a3" : "#959ba6" }}
+        />
+        {policy.enabled
+          ? t("Monitoring enabled", "Контроль включён")
+          : t("Monitoring disabled", "Контроль выключен")}
+        <span>·</span>
+        {policy.enforce
+          ? t("Stop at thresholds", "Остановка по порогам")
+          : t("Warn only", "Только предупреждения")}
+        <span className="tl-badge">
+          {accounts.length} {t("accounts", "аккаунта")}
+        </span>
+      </div>
       {error && (
-        <p role="alert" style={card}>
-          {error}
-        </p>
+        <div role="alert" className="tl-notice tl-error">
+          {t(
+            "Unable to load data. Check plugin status in BB.",
+            "Не удалось загрузить данные. Проверьте статус плагина в BB.",
+          )}
+        </div>
       )}
-      {!data && !error && <p role="status">Загружаем статистику…</p>}
-      {data && (
+      {data?.policyError && (
+        <div role="alert" className="tl-notice tl-error">
+          {data.policyError}
+        </div>
+      )}
+      {(data?.scan?.pending || data?.codexScan?.pending) && (
+        <div className="tl-notice" style={{ marginBottom: 16 }}>
+          {t(
+            "Importing local history. Totals are incomplete until the scan finishes.",
+            "Импортируется локальная история. Суммы неполные до окончания сканирования.",
+          )}
+        </div>
+      )}
+      {(data?.scan?.failed > 0 || data?.codexScan?.failed > 0) && (
+        <div className="tl-notice" style={{ marginBottom: 16 }}>
+          {t(
+            "Some log records are unavailable or too large. Statistics may be incomplete.",
+            "Некоторые записи логов недоступны или слишком велики. Статистика может быть неполной.",
+          )}
+        </div>
+      )}
+      {!data && !error ? (
+        <p className="muted">{t("Loading…", "Загрузка…")}</p>
+      ) : (
         <>
-          {data.policyError && (
-            <p role="alert">Ошибка настроек: {data.policyError}</p>
-          )}
-          <p style={{ color: "var(--muted-foreground)" }}>
-            {data.policy.enabled
-              ? data.policy.enforce
-                ? "Контроль включён · остановка по порогам"
-                : "Только наблюдение · остановка выключена"
-              : "Контроль выключен"}{" "}
-            · Ключ: <strong>{data.policy.keyLabel}</strong>
-          </p>
-          {data.scan.pending && (
-            <p role="status">
-              Импортируем историю. Пока импорт не закончен, суммы неполные.
-            </p>
-          )}
-          {!!data.scan.failed && (
-            <p role="status">
-              Часть журналов не прочитана ({data.scan.failed}). Суммы могут быть
-              неполными.
-            </p>
-          )}
           {tab === "overview" && (
-            <>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit,minmax(250px,1fr))",
-                  gap: 16,
-                }}
-              >
-                <section style={card}>
-                  <h2 style={{ margin: 0, fontSize: 17 }}>Подписка Claude</h2>
-                  {data.quota.windows.length ? (
-                    data.quota.windows.map((w: any) => (
-                      <div key={w.name}>
-                        <Meter
-                          value={w.percent}
-                          label={w.name}
-                          stale={Date.now() - data.quota.checkedAt > 300000}
-                        />
-                        {w.resetsAt && <small>Сброс: {date(w.resetsAt)}</small>}
-                      </div>
-                    ))
-                  ) : (
-                    <p>{data.quota.status}</p>
-                  )}
-                  {data.quota.windows.length > 0 &&
-                    data.quota.status !== "ok" && (
-                      <p role="status">{data.quota.status}</p>
-                    )}
-                  <p style={{ color: "var(--muted-foreground)", fontSize: 12 }}>
-                    Реальные значения провайдера. Общая подписка:{" "}
-                    {data.policy.accountGroup}. Проценты разных ключей одного
-                    аккаунта не складываются.
-                  </p>
-                  <small>
-                    Проверено:{" "}
-                    {data.quota.checkedAt ? date(data.quota.checkedAt) : "—"}
-                  </small>
-                </section>
-                <section style={card}>
-                  <h2 style={{ margin: 0, fontSize: 17 }}>
-                    За последние 24 часа
-                  </h2>
-                  <p style={{ fontSize: 30, margin: "12px 0" }}>
-                    {n(data.daily.calls)}{" "}
-                    <span style={{ fontSize: 14 }}>обращений</span>
-                  </p>
-                  <dl>
-                    {[
-                      ["Новый вход", "input"],
-                      ["Запись кэша", "write"],
-                      ["Чтение кэша", "read"],
-                      ["Выход, включая thinking", "output"],
-                    ].map(([label, key]) => (
-                      <div
-                        key={key}
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          gap: 10,
-                          marginTop: 8,
-                        }}
-                      >
-                        <dt>{label}</dt>
-                        <dd
-                          style={{
-                            margin: 0,
-                            fontVariantNumeric: "tabular-nums",
-                          }}
-                        >
-                          {n(data.daily[key])}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <small>
-                    Включая нативных субагентов. Токены кэша учитываются
-                    отдельно; сумма токенов не равна проценту подписки.
-                  </small>
-                </section>
+            <div className="tl-stack">
+              <div className="tl-metrics">
+                {[
+                  [
+                    t("Tokens · last 24 hours", "Токены · последние 24 ч"),
+                    total(usage),
+                  ],
+                  [t("Model calls", "Обращения к модели"), usage.calls],
+                  [t("Output tokens", "Выходные токены"), usage.output],
+                  [t("Cache read tokens", "Чтение кэша"), usage.read],
+                ].map(([label, v]) => (
+                  <div key={label} className="tl-metric">
+                    <small>{label}</small>
+                    <div className="tl-value">{n(Number(v))}</div>
+                  </div>
+                ))}
               </div>
-              <section style={{ ...card, marginTop: 16 }}>
-                <h2 style={{ margin: 0, fontSize: 17 }}>
-                  Работающие треды Claude
-                </h2>
-                {data.active.length ? (
-                  data.active.map((t: any) => (
-                    <div
-                      key={t.threadId}
-                      style={{
-                        padding: "12px 0",
-                        borderBottom: "1px solid var(--border)",
-                      }}
-                    >
-                      <strong>{t.title}</strong>
+              <div className="tl-grid">
+                {accounts.map((a) => (
+                  <AccountWidget
+                    key={a.id}
+                    account={a}
+                    lang={lang}
+                    onRefresh={() => void refresh()}
+                    busy={busy}
+                  />
+                ))}
+              </div>
+              {!accounts.length && (
+                <div className="tl-card">
+                  <h2>{t("Ready when you connect", "Готово к подключению")}</h2>
+                  <p className="muted">
+                    {t(
+                      "Sign in to Claude or Codex in BB → Providers. Accounts and usage appear automatically. No accounting keys to create.",
+                      "Войдите в Claude или Codex в BB → Providers. Аккаунты и расход появятся автоматически. Создавать ключи учёта не нужно.",
+                    )}
+                  </p>
+                </div>
+              )}
+              <section className="tl-card">
+                <div className="tl-row tl-sectionhead">
+                  <h2>{t("Usage over time", "Динамика расхода")}</h2>
+                  <span className="tl-badge">7 {t("days", "дней")}</span>
+                </div>
+                <HistoryChart rows={data?.history || []} lang={lang} />
+              </section>
+              <section className="tl-card">
+                <h2>{t("Active threads", "Активные треды")}</h2>
+                {!data?.active?.length ? (
+                  <p className="muted">
+                    {t(
+                      "No threads currently monitored.",
+                      "Сейчас нет тредов под контролем.",
+                    )}
+                  </p>
+                ) : (
+                  data.active.map((a: any) => (
+                    <div className="tl-switch" key={a.threadId}>
                       <div>
-                        {t.threadId} · Контекст:{" "}
-                        {t.context === null ? "неизвестно" : n(t.context)}
+                        <strong>{a.title}</strong>
+                        <small>
+                          {t("Context: ", "Контекст: ")}
+                          {n(a.context)} · {a.decision.reasons.join("; ")}
+                        </small>
                       </div>
-                      {t.decision.level !== "ok" && (
-                        <p>{t.decision.reasons.join("; ")}</p>
-                      )}
+                      <span className="tl-badge">{a.decision.level}</span>
                     </div>
                   ))
-                ) : (
-                  <p>Сейчас нет работающих тредов Claude.</p>
                 )}
               </section>
-              <p style={{ color: "var(--muted-foreground)" }}>
-                Остановка выполняется по последним доступным измерениям и между
-                шагами. Уже отправленный запрос может завершиться. Это не
-                гарантированный предел расходов подписки или счёта.
+              <p className="muted">
+                <small>
+                  {t(
+                    "Measurements and stops happen between steps. An in-flight request can finish. Token totals are not subscription percentages.",
+                    "Измерения и остановка выполняются между шагами. Уже отправленный запрос может завершиться. Сумма токенов не равна проценту подписки.",
+                  )}
+                </small>
               </p>
-            </>
+            </div>
           )}
-          {tab === "keys" && (
-            <section style={card}>
-              <h2 style={{ marginTop: 0 }}>Ключи учёта</h2>
-              <p>
-                Ключ учёта — название источника, а не секретный API-ключ. У
-                каждого экземпляра bb свои счётчики и настройки.
-              </p>
-              <div style={{ overflowX: "auto" }}>
-                <table
-                  style={{
-                    width: "100%",
-                    textAlign: "left",
-                    borderSpacing: "10px 12px",
-                  }}
-                >
-                  <thead>
-                    <tr>
-                      <th>Ключ</th>
-                      <th>Группа подписки</th>
-                      <th>Обращения / 24 ч</th>
-                      <th>Выходные токены</th>
-                      <th>Подписка</th>
-                      <th>Обновлено</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[
-                      {
-                        instanceId: data.instanceId,
-                        keyLabel: data.policy.keyLabel,
-                        accountGroup: data.policy.accountGroup,
-                        daily: data.daily,
-                        quota: data.quota,
-                        updatedAt: data.scan.lastScan,
-                      },
-                      ...data.shared.filter(
-                        (x: any) => x.instanceId !== data.instanceId,
-                      ),
-                    ].map((x: any) => (
-                      <tr key={x.instanceId}>
-                        <td>{x.keyLabel}</td>
-                        <td>{x.accountGroup}</td>
-                        <td>{n(x.daily?.calls)}</td>
-                        <td>{n(x.daily?.output)}</td>
-                        <td>
-                          {x.quota?.windows?.length
-                            ? x.quota.windows.map((w: any) => (
-                                <div key={w.name}>
-                                  {w.name}: {n(w.percent)}%
-                                </div>
-                              ))
-                            : "Нет данных"}
-                          {x.quota?.checkedAt &&
-                          Date.now() - x.quota.checkedAt > 300000
-                            ? " · устарело"
-                            : ""}
-                        </td>
-                        <td>
-                          {date(x.updatedAt)}
-                          {Date.now() - x.updatedAt > 120000
-                            ? " · устарело"
-                            : ""}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          {tab === "accounts" && (
+            <div className="tl-stack">
+              <div className="tl-card">
+                <h2>
+                  {t("Connected automatically", "Подключаются автоматически")}
+                </h2>
+                <p className="muted">
+                  {t(
+                    "These are accounts known to your BB providers. Limits come from the provider, not a token-to-percentage estimate. Local thread totals belong to this BB instance; they cannot be reliably split between account changes.",
+                    "Это аккаунты подключённых провайдеров BB. Лимиты получены у провайдера, а не вычислены из токенов. Расход тредов относится к этому экземпляру BB; его нельзя достоверно разделить при смене аккаунта.",
+                  )}
+                </p>
               </div>
-              <p style={{ color: "var(--muted-foreground)" }}>
-                Другие экземпляры появятся после подключения администратором
-                агрегатора сводок. Переписки и учётные данные между экземплярами
-                не передаются.
-              </p>
-            </section>
-          )}
-          {tab === "threads" && (
-            <section style={card}>
-              <h2 style={{ marginTop: 0 }}>Статистика по тредам</h2>
-              <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-                <label>
-                  Период
-                  <select
-                    aria-label="Период статистики"
-                    style={inputStyle}
-                    value={threadPeriod}
-                    onChange={(e) =>
-                      setThreadPeriod(e.target.value as "day" | "all")
-                    }
-                  >
-                    <option value="day">24 часа</option>
-                    <option value="all">Всё время</option>
-                  </select>
-                </label>
-                <label>
-                  Найти тред
-                  <input
-                    style={inputStyle}
-                    value={threadFilter}
-                    onChange={(e) => setThreadFilter(e.target.value)}
+              <div className="tl-grid">
+                {accounts.map((a) => (
+                  <AccountWidget
+                    key={a.id}
+                    account={a}
+                    lang={lang}
+                    onRefresh={() => void refresh()}
+                    busy={busy}
                   />
-                </label>
+                ))}
               </div>
-              {data.threadStats?.pending > 0 && (
-                <p role="status">
-                  Связываем сессии с тредами: осталось{" "}
-                  {n(data.threadStats.pending)}.
+              {!accounts.length && (
+                <p className="muted">
+                  {t(
+                    "Connect an account in BB → Providers.",
+                    "Подключите аккаунт в BB → Providers.",
+                  )}
                 </p>
               )}
-              {data.threadStats?.error && (
-                <p role="status">{data.threadStats.error}</p>
+              {data?.shared?.length > 0 && (
+                <section className="tl-card">
+                  <h2>
+                    {t("Connected BB instances", "Подключённые экземпляры BB")}
+                  </h2>
+                  <p className="muted">
+                    {t(
+                      "Administrator-defined instance names. These are not accounts or API keys. Only aggregate counters are shared.",
+                      "Названия экземпляров, заданные администратором. Это не аккаунты и не API-ключи. Передаются только суммарные счётчики.",
+                    )}
+                  </p>
+                  <div className="tl-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>{t("Instance", "Экземпляр")}</th>
+                          <th>{t("Model calls / 24 h", "Обращения / 24 ч")}</th>
+                          <th>{t("Tokens / 24 h", "Токены / 24 ч")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.shared.map((s: any) => (
+                          <tr key={s.instanceId}>
+                            <td>{s.keyLabel}</td>
+                            <td>{n(s.daily.calls)}</td>
+                            <td>{n(total(s.daily))}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
               )}
-              <p>
-                Нативные субагенты включены в свой тред. Дочерние треды bb
-                показаны отдельно. Токены включают чтение кэша и не равны
-                проценту подписки.
-              </p>
-              <div style={{ overflowX: "auto" }}>
-                <table
-                  style={{
-                    width: "100%",
-                    textAlign: "left",
-                    borderSpacing: "10px 12px",
-                  }}
+            </div>
+          )}
+          {tab === "threads" && (
+            <section className="tl-card">
+              <div className="tl-toolbar">
+                <input
+                  aria-label={t("Search threads", "Поиск тредов")}
+                  placeholder={t("Search threads…", "Найти тред…")}
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+                <select
+                  aria-label={t("Statistics period", "Период статистики")}
+                  value={period}
+                  onChange={(e) => setPeriod(e.target.value)}
                 >
+                  <option value="day">
+                    {t("Last 24 hours", "Последние 24 часа")}
+                  </option>
+                  <option value="all">{t("All time", "Всё время")}</option>
+                </select>
+                <select
+                  aria-label={t("Provider", "Провайдер")}
+                  value={provider}
+                  onChange={(e) => setProvider(e.target.value)}
+                >
+                  <option value="all">
+                    {t("All providers", "Все провайдеры")}
+                  </option>
+                  <option value="claude-code">Claude Code</option>
+                  <option value="codex">Codex</option>
+                </select>
+              </div>
+              <div className="tl-table-wrap">
+                <table>
                   <thead>
                     <tr>
-                      <th>Тред</th>
-                      <th>Обращения</th>
-                      <th>Всего токенов</th>
-                      <th>Выход</th>
-                      <th>Контекст (последний снимок)</th>
-                      <th>Последний вызов</th>
+                      {[
+                        t("Thread", "Тред"),
+                        t("Provider", "Провайдер"),
+                        t("Calls", "Обращения"),
+                        t("Tokens", "Токены"),
+                        t("Output", "Выход"),
+                        t("Context", "Контекст"),
+                      ].map((v) => (
+                        <th key={v}>{v}</th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {(data.threadStats?.rows || [])
-                      .filter((t: any) =>
-                        (t.title + " " + t.id)
-                          .toLowerCase()
-                          .includes(threadFilter.toLowerCase()),
+                    {(data?.threadStats?.rows || [])
+                      .filter(
+                        (r: any) =>
+                          (provider === "all" || r.provider === provider) &&
+                          r.title.toLowerCase().includes(filter.toLowerCase()),
                       )
-                      .sort((a: any, b: any) =>
-                        threadPeriod === "day"
-                          ? b.dayTotal - a.dayTotal
-                          : b.total - a.total,
-                      )
-                      .map((t: any) => (
-                        <tr key={t.id}>
-                          <td style={{ maxWidth: 360 }}>
-                            <strong>{t.title}</strong>
-                            <div>
-                              <small>
-                                {t.id} · {t.status}
-                                {t.archived ? " · архив" : ""}
-                              </small>
-                            </div>
-                            {t.parent && <small>Родитель: {t.parent}</small>}
-                            <details>
-                              <summary>Вход, кэш и модели · всё время</summary>
-                              <div>
-                                Вход: {n(t.input)} · запись кэша: {n(t.write)} ·
-                                чтение кэша: {n(t.read)} · выход: {n(t.output)}
-                              </div>
-                              <div>
-                                Вызовов нативных субагентов: {n(t.nativeCalls)}
-                              </div>
-                              <small>{t.models || "—"}</small>
-                            </details>
+                      .map((r: any) => (
+                        <tr key={r.id}>
+                          <td className="tl-title-cell">
+                            <strong>{r.title}</strong>
+                            <small>
+                              {r.models || "—"}
+                              {r.nativeCalls
+                                ? " · " +
+                                  r.nativeCalls +
+                                  " " +
+                                  t(
+                                    "native subagent calls",
+                                    "обращений субагентов",
+                                  )
+                                : ""}
+                            </small>
                           </td>
                           <td>
-                            {n(threadPeriod === "day" ? t.dayCalls : t.calls)}
+                            {r.provider
+                              ? providerName(r.provider)
+                              : "Claude Code"}
+                          </td>
+                          <td>{n(period === "day" ? r.dayCalls : r.calls)}</td>
+                          <td>{n(period === "day" ? r.dayTotal : r.total)}</td>
+                          <td>
+                            {n(period === "day" ? r.dayOutput : r.output)}
                           </td>
                           <td>
-                            {n(threadPeriod === "day" ? t.dayTotal : t.total)}
+                            {n(r.context)}
+                            {r.estimated ? " ≈" : ""}
                           </td>
-                          <td>
-                            {n(threadPeriod === "day" ? t.dayOutput : t.output)}
-                          </td>
-                          <td>
-                            {t.context === null ? "Неизвестно" : n(t.context)}
-                            {t.estimated ? " · оценка" : ""}
-                          </td>
-                          <td>{t.lastAt ? date(t.lastAt) : "—"}</td>
                         </tr>
                       ))}
                   </tbody>
                 </table>
               </div>
-              <p style={{ color: "var(--muted-foreground)" }}>
-                Показано до 200 тредов. Не удалось связать с тредами:{" "}
-                {n(data.threadStats?.unmapped?.calls || 0)} обращений (
-                {n(data.threadStats?.unmapped?.total || 0)} токенов). Они
-                остаются в общей статистике и вкладке «Сессии».
+              <p className="muted">
+                <small>
+                  {t("Unmapped calls: ", "Обращения без привязки: ")}
+                  {n(data?.threadStats?.unmapped?.calls || 0)} ·{" "}
+                  {t("Indexing queue: ", "Очередь индексации: ")}
+                  {n(data?.threadStats?.pending || 0)}.{" "}
+                  {t(
+                    "BB child threads are listed separately.",
+                    "Дочерние треды BB показаны отдельно.",
+                  )}
+                </small>
               </p>
             </section>
           )}
           {tab === "sessions" && (
-            <section style={card}>
-              <h2 style={{ marginTop: 0 }}>Сессии за 24 часа</h2>
-              <p>Одна сессия включает обращения её нативных субагентов.</p>
-              <div style={{ overflowX: "auto" }}>
-                <table
-                  style={{
-                    textAlign: "left",
-                    width: "100%",
-                    borderSpacing: "10px 12px",
-                  }}
-                >
+            <section className="tl-card">
+              <h2>
+                {t("Sessions · last 24 hours", "Сессии · последние 24 часа")}
+              </h2>
+              <div className="tl-table-wrap">
+                <table>
                   <thead>
                     <tr>
-                      <th>Проект / сессия</th>
-                      <th>Обращения</th>
-                      <th>Субагенты: обращения</th>
-                      <th>Выход</th>
-                      <th>Кэш: чтение</th>
+                      {[
+                        t("Session", "Сессия"),
+                        t("Provider", "Провайдер"),
+                        t("Calls", "Обращения"),
+                        t("Input", "Вход"),
+                        t("Cache write", "Запись кэша"),
+                        t("Cache read", "Чтение кэша"),
+                        t("Output", "Выход"),
+                      ].map((v) => (
+                        <th key={v}>{v}</th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {data.sessions.map((s: any) => (
-                      <tr key={s.session}>
-                        <td>
-                          <div
-                            style={{ maxWidth: 380, overflowWrap: "anywhere" }}
-                          >
-                            {s.project}
-                          </div>
-                          <small>{s.session}</small>
+                    {(data?.sessions || []).map((s: any) => (
+                      <tr key={s.provider + ":" + s.session}>
+                        <td className="tl-title-cell">
+                          <code>{s.session}</code>
+                          <small>{s.project}</small>
                         </td>
-                        <td>{n(s.calls)}</td>
-                        <td>{n(s.nativeCalls)}</td>
-                        <td>{n(s.output)}</td>
-                        <td>{n(s.read)}</td>
+                        <td>{providerName(s.provider || "claude-code")}</td>
+                        {["calls", "input", "write", "read", "output"].map(
+                          (k) => (
+                            <td key={k}>{n(s[k])}</td>
+                          ),
+                        )}
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            </section>
-          )}
-          {tab === "journal" && (
-            <section style={card}>
-              <h2 style={{ marginTop: 0 }}>Предупреждения и остановки</h2>
-              {data.journal.length ? (
-                data.journal.map((e: any) => (
-                  <div
-                    key={e.id}
-                    style={{
-                      borderBottom: "1px solid var(--border)",
-                      padding: "12px 0",
-                    }}
-                  >
-                    <small>
-                      {date(e.timestamp)} ·{" "}
-                      {e.level === "stopped"
-                        ? "Остановка подтверждена"
-                        : e.level === "stop-requested"
-                          ? "Остановка ещё не подтверждена"
-                          : e.level === "stop"
-                            ? "Порог остановки"
-                            : "Предупреждение"}
-                    </small>
-                    <p style={{ margin: "4px 0" }}>{e.reason}</p>
-                    {e.thread && <code>{e.thread}</code>}
-                  </div>
-                ))
-              ) : (
-                <p>Событий пока нет.</p>
+              {!data?.sessions?.length && (
+                <p className="muted">
+                  {t("No sessions yet.", "Сессий пока нет.")}
+                </p>
               )}
             </section>
           )}
+          {tab === "events" && (
+            <section className="tl-card">
+              <h2>{t("Warnings and stops", "Предупреждения и остановки")}</h2>
+              {!(data?.journal || []).length && (
+                <p className="muted">
+                  {t("No events yet.", "Событий пока нет.")}
+                </p>
+              )}
+              {(data?.journal || []).map((e: any) => (
+                <div className="tl-switch" key={e.id}>
+                  <div>
+                    <strong>{e.reason}</strong>
+                    <small>
+                      {new Date(e.timestamp).toLocaleString(lang)}
+                      {e.thread ? " · " + e.thread : ""}
+                    </small>
+                  </div>
+                  <span className="tl-badge">{e.level}</span>
+                </div>
+              ))}
+            </section>
+          )}
           {tab === "settings" && (
-            <form style={card} onSubmit={(e) => void save(e)}>
-              <h2 style={{ marginTop: 0 }}>Настройки</h2>
-              <p>
-                0 отключает соответствующий порог. Предупреждение должно быть
-                ниже остановки.
-              </p>
-              <label style={{ display: "block", margin: "12px 0" }}>
-                <input
-                  type="checkbox"
-                  checked={policy.enabled}
-                  onChange={(e) => change("enabled", e.target.checked)}
-                />{" "}
-                Включить контроль
-              </label>
-              <label style={{ display: "block", margin: "12px 0" }}>
-                <input
-                  type="checkbox"
-                  checked={policy.enforce}
-                  onChange={(e) => change("enforce", e.target.checked)}
-                />{" "}
-                Останавливать агента и блокировать новые сообщения при
-                превышении
-              </label>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))",
-                  gap: 16,
-                }}
-              >
-                <label>
-                  Каталог Claude (пусто — автоматически)
-                  <input
-                    style={inputStyle}
-                    value={policy.claudeConfigDir}
-                    onChange={(e) => change("claudeConfigDir", e.target.value)}
-                  />
+            <form className="tl-stack tl-settings" onSubmit={save}>
+              <section className="tl-card">
+                <h2>{t("General", "Основные")}</h2>
+                <label
+                  className="tl-field"
+                  style={{ maxWidth: 280, margin: "16px 0" }}
+                >
+                  <span>Language / Язык</span>
+                  <select
+                    value={lang}
+                    onChange={(e) => change("language", e.target.value as Lang)}
+                  >
+                    <option value="en">English</option>
+                    <option value="ru">Русский</option>
+                  </select>
                 </label>
-                <label>
-                  Название ключа учёта
-                  <input
-                    style={inputStyle}
-                    maxLength={60}
-                    value={policy.keyLabel}
-                    onChange={(e) => change("keyLabel", e.target.value)}
-                  />
-                </label>
-                <label>
-                  Группа подписки
-                  <input
-                    style={inputStyle}
-                    maxLength={80}
-                    value={policy.accountGroup}
-                    onChange={(e) => change("accountGroup", e.target.value)}
-                  />
-                </label>
-                {(
-                  [
-                    ["contextWarn", "Контекст: предупреждение, токены"],
-                    ["contextStop", "Контекст: остановка, токены"],
-                    ["quotaWarn", "Подписка: предупреждение, %"],
-                    ["quotaStop", "Подписка: остановка, %"],
-                    ["dailyWarn", "Расход за 24 ч: предупреждение, токены"],
-                    ["dailyStop", "Расход за 24 ч: остановка, токены"],
-                    ["sessionCallsStop", "Обращений в сессии: остановка"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key}>
-                    {label}
-                    <input
-                      style={inputStyle}
-                      type="number"
-                      min={0}
-                      max={key.startsWith("quota") ? 100 : 1e12}
-                      step={1}
-                      required
-                      value={policy[key]}
-                      onChange={(e) =>
-                        change(
-                          key,
-                          e.target.value === "" ? 0 : Number(e.target.value),
-                        )
-                      }
-                    />
-                  </label>
-                ))}
+                {switchField(
+                  "enabled",
+                  t("Enable monitoring", "Включить контроль"),
+                  t(
+                    "Enable threshold checks and warnings. Usage collection continues when checks are off.",
+                    "Проверять пороги и предупреждать. При выключенном контроле статистика продолжает собираться.",
+                  ),
+                )}
+                {switchField(
+                  "enforce",
+                  t("Stop at thresholds", "Останавливать по порогам"),
+                  t(
+                    "Block new requests and stop running BB threads between steps. Recommended: on.",
+                    "Блокировать новые запросы и останавливать треды BB между шагами. Рекомендуется: вкл.",
+                  ),
+                )}
+                {switchField(
+                  "codexEnforce",
+                  t("Apply stops to Codex", "Применять остановку к Codex"),
+                  t(
+                    "Statistics are always collected. Recommended: off until thresholds are reviewed. Stopping a Codex Goal pauses it.",
+                    "Статистика собирается всегда. Рекомендуется: выкл. до проверки порогов. Остановка Codex Goal ставит цель на паузу.",
+                  ),
+                )}
+              </section>
+              <section className="tl-card">
+                <h2>{t("Limits", "Лимиты")}</h2>
+                <small>
+                  {t(
+                    "0 disables a threshold. Recommendations below are the defaults, not provider guarantees.",
+                    "0 выключает порог. Рекомендации ниже — значения по умолчанию, не гарантии провайдера.",
+                  )}
+                </small>
+                <div className="tl-limit">
+                  <h3>{t("Context size", "Размер контекста")}</h3>
+                  <p>
+                    {t(
+                      "Tokens in the current conversation. Start a new thread or compact before continuing.",
+                      "Токены текущего диалога. Создайте новый тред или сожмите контекст перед продолжением.",
+                    )}
+                  </p>
+                  <div className="tl-pair">
+                    {numField(
+                      "contextWarn",
+                      t(
+                        "Context: warning, tokens",
+                        "Контекст: предупреждение, токены",
+                      ),
+                    )}
+                    {numField(
+                      "contextStop",
+                      t("Context: stop, tokens", "Контекст: остановка, токены"),
+                    )}
+                  </div>
+                </div>
+                <div className="tl-limit">
+                  <h3>{t("Subscription usage", "Расход подписки")}</h3>
+                  <p>
+                    {t(
+                      "Actual provider percentage. Missing or stale measurements never count as zero. For multiple accounts of one provider, quota stops are disabled unless routing is unambiguous.",
+                      "Реальный процент провайдера. Неточные или устаревшие данные не считаются нулём. При нескольких аккаунтах одного провайдера остановка по подписке отключена без однозначной привязки.",
+                    )}
+                  </p>
+                  <div className="tl-pair">
+                    {numField(
+                      "quotaWarn",
+                      t(
+                        "Subscription: warning, %",
+                        "Подписка: предупреждение, %",
+                      ),
+                    )}
+                    {numField(
+                      "quotaStop",
+                      t("Subscription: stop, %", "Подписка: остановка, %"),
+                    )}
+                  </div>
+                </div>
+                <div className="tl-limit">
+                  <h3>
+                    {t(
+                      "Local token budget · rolling 24 hours",
+                      "Локальный бюджет токенов · скользящие 24 часа",
+                    )}
+                  </h3>
+                  <p>
+                    {t(
+                      "All input, cache and output tokens per provider in this BB. Independent of subscription usage. Keep off until you have a baseline.",
+                      "Вход, кэш и выход по провайдеру в этом BB. Независим от лимита подписки. Оставьте выключенным, пока не накопится статистика.",
+                    )}
+                  </p>
+                  <div className="tl-pair">
+                    {numField(
+                      "dailyWarn",
+                      t(
+                        "Daily budget: warning",
+                        "Суточный бюджет: предупреждение",
+                      ),
+                    )}
+                    {numField(
+                      "dailyStop",
+                      t("Daily budget: stop", "Суточный бюджет: остановка"),
+                    )}
+                  </div>
+                </div>
+                <div className="tl-limit">
+                  <h3>{t("Calls per session", "Обращения на сессию")}</h3>
+                  <p>
+                    {t(
+                      "A local guard against very long agent loops. A tool action is not necessarily a model call.",
+                      "Локальная защита от длинных циклов агента. Действие инструмента не обязательно является обращением к модели.",
+                    )}
+                  </p>
+                  {numField(
+                    "sessionCallsStop",
+                    t("Session calls: stop", "Обращения в сессии: остановка"),
+                  )}
+                </div>
+              </section>
+              <details>
+                <summary>
+                  {t("Advanced · optional", "Расширенные · необязательно")}
+                </summary>
+                <div className="tl-stack">
+                  <p className="muted">
+                    {t(
+                      "Most users can leave everything here unchanged. These are administrator overrides, not sign-in fields.",
+                      "Обычно здесь ничего менять не нужно. Это параметры администратора, а не поля входа.",
+                    )}
+                  </p>
+                  {(
+                    [
+                      "claudeConfigDir",
+                      "codexConfigDir",
+                      "keyLabel",
+                      "accountGroup",
+                    ] as const
+                  ).map((key) => (
+                    <label className="tl-field" key={key}>
+                      <span>
+                        {key === "claudeConfigDir"
+                          ? t(
+                              "Claude directory override",
+                              "Переопределить каталог Claude",
+                            )
+                          : key === "codexConfigDir"
+                            ? t(
+                                "Codex directory override",
+                                "Переопределить каталог Codex",
+                              )
+                            : key === "keyLabel"
+                              ? t("BB instance name", "Имя экземпляра BB")
+                              : t(
+                                  "Legacy administrator group",
+                                  "Старая группа администратора",
+                                )}
+                      </span>
+                      <input
+                        value={policy[key]}
+                        placeholder={
+                          key.endsWith("Dir")
+                            ? t("Automatic", "Автоматически")
+                            : ""
+                        }
+                        onChange={(e) => change(key, e.target.value)}
+                      />
+                      <small>
+                        {key.endsWith("Dir")
+                          ? t(
+                              "Leave empty: uses the provider environment and standard home directory. Override only for a custom installation.",
+                              "Оставьте пустым: используется окружение провайдера и стандартный домашний каталог. Меняйте только для нестандартной установки.",
+                            )
+                          : key === "keyLabel"
+                            ? t(
+                                "A display name for optional multi-instance summaries. Not an API key. It does not select an account.",
+                                "Название для необязательных сводок нескольких BB. Не API-ключ и не выбор аккаунта.",
+                              )
+                            : t(
+                                "Kept for existing administrator exports. Does not merge provider accounts or determine their limits.",
+                                "Сохранено для старых экспортов администратора. Не объединяет аккаунты и не определяет их лимиты.",
+                              )}
+                      </small>
+                    </label>
+                  ))}
+                </div>
+              </details>
+              <div className="tl-save">
+                <button
+                  className="primary"
+                  type="submit"
+                  disabled={saving || !dirty}
+                >
+                  {saving
+                    ? t("Saving…", "Сохранение…")
+                    : t("Save settings", "Сохранить настройки")}
+                </button>
+                {message && <small role="status">{message}</small>}
               </div>
-              <p>
-                Бюджет токенов за 24 часа считает вход, запись и чтение кэша,
-                выход. Это локальный бюджет, не эквивалент лимита подписки.
-              </p>
-              <p>
-                Проверка внутри Claude: {data.hookStatus}. Неизвестный процент
-                подписки не считается нулевым и не блокирует работу по этому
-                показателю.
-              </p>
-              <button style={button} type="submit" disabled={pending || !dirty}>
-                {pending ? "Сохраняем…" : "Сохранить пороги"}
-              </button>
-              {message && <p role="status">{message}</p>}
             </form>
           )}
+          {tab === "help" && (
+            <div className="tl-help">
+              {help(lang).map(([q, a]) => (
+                <details key={q}>
+                  <summary>{q}</summary>
+                  <p>{a}</p>
+                </details>
+              ))}
+              <small>Token Limiter · Iurii Kononov · MIT</small>
+            </div>
+          )}
+          {tab === "preview" && <WidgetPreview lang={lang} />}
         </>
       )}
     </main>
   );
 }
+function help(lang: Lang) {
+  const t = (en: string, ru: string) => text(lang, en, ru);
+  return [
+    [
+      t("How do I get started?", "Как начать?"),
+      t(
+        "Sign in to Claude or Codex in BB → Providers. Open this plugin. Account cards and local statistics appear automatically. No separate keys or passwords are needed.",
+        "Войдите в Claude или Codex в BB → Providers и откройте плагин. Аккаунты и локальная статистика появятся автоматически. Отдельные ключи и пароли не нужны.",
+      ),
+    ],
+    [
+      t(
+        "What were “keys”, yu, kate, leo and shared-claude?",
+        "Что означали «ключи», yu, kate, leo и shared-claude?",
+      ),
+      t(
+        "These were manually assigned names in one administrator’s deployment. They are not accounts, credentials or built-in defaults. The normal interface now shows actual provider accounts. Optional instance summaries keep administrator-chosen display names.",
+        "Это вручную заданные названия в одной серверной установке. Они не являются аккаунтами, секретами или стандартными значениями. Основной интерфейс теперь показывает аккаунты провайдеров. В необязательных сводках экземпляров остаются имена, выбранные администратором.",
+      ),
+    ],
+    [
+      t("Subscription windows and reset time", "Окна подписки и время сброса"),
+      t(
+        "The 5-hour and weekly meters show actual provider usage. Each window has its own reset time, shown in your device time zone. Windows are not added together. Unknown is not 0%. Measurements older than 5 minutes do not trigger quota stops. Refresh uses the provider cache and respects its rate limits.",
+        "Полосы на 5 часов и неделю показывают расход провайдера. У каждого окна своё время сброса, показанное в часовом поясе устройства. Окна не складываются. Нет данных — не 0%. Данные старше 5 минут не вызывают остановку по подписке. Обновление использует кэш провайдера и соблюдает ограничения частоты.",
+      ),
+    ],
+    [
+      t(
+        "Context and recommended thresholds",
+        "Контекст и рекомендуемые пороги",
+      ),
+      t(
+        "Context is the latest measured or estimated size of a conversation. ≈ marks estimates. Defaults: warn at 80,000 and stop at 100,000 tokens. These are conservative plugin defaults, not the model’s context window. Adjust to your model. Start a new thread for an unrelated task. Compaction reduces context but does not refund usage.",
+        "Контекст — последний измеренный или оценочный размер диалога. ≈ обозначает оценку. По умолчанию: предупреждение 80 000, остановка 100 000 токенов. Это консервативные настройки плагина, а не окно модели. Подберите под модель. Для новой задачи создавайте новый тред. Сжатие уменьшает контекст, но не возвращает потраченный лимит.",
+      ),
+    ],
+    [
+      t("Input, cache, output and thinking", "Вход, кэш, выход и thinking"),
+      t(
+        "Input means uncached input. Cache write and read are separate. Output already includes reasoning/thinking where reported: it is not added twice. Codex cached input is subtracted from total input. Token totals and provider subscription percentages are different measurements.",
+        "Вход — входные токены без кэша. Запись и чтение кэша считаются отдельно. Выход уже включает reasoning/thinking, если провайдер его сообщает: повторно он не прибавляется. В Codex чтение кэша вычитается из общего входа. Суммы токенов и проценты подписки — разные измерения.",
+      ),
+    ],
+    [
+      t(
+        "Daily budget, calls and zero values",
+        "Суточный бюджет, обращения и нули",
+      ),
+      t(
+        "The rolling 24-hour budget includes input, cache and output per provider on this BB instance. A call is a metered model response, not a chat message or tool action. Codex uses unique usage increments. Daily and session limits default to 0 (off). Zero disables each individual threshold. Warning must be lower than stop.",
+        "Скользящий бюджет за 24 часа включает вход, кэш и выход по провайдеру в этом BB. Обращение — учтённый ответ модели, не сообщение чата и не действие инструмента. Codex считает уникальные приращения расхода. Суточные и сессионные лимиты по умолчанию 0 (выкл.). Ноль отключает отдельный порог. Предупреждение должно быть ниже остановки.",
+      ),
+    ],
+    [
+      t(
+        "How does stopping work for Claude and Codex?",
+        "Как работает остановка Claude и Codex?",
+      ),
+      t(
+        "The plugin rejects new BB dispatches and checks running threads about every 5 seconds. Claude also has a local between-tools hook. Codex has BB-level checks; stopping a Goal pauses it. In-flight requests may complete. External CLI agents outside BB are not stopped by BB checks. This is not a guaranteed billing cap.",
+        "Плагин блокирует новые запросы BB и проверяет запущенные треды примерно раз в 5 секунд. Для Claude есть дополнительный локальный hook между инструментами. Codex проверяется через BB; остановка Goal ставит цель на паузу. Уже отправленные запросы могут завершиться. Проверки BB не останавливают внешние CLI-агенты вне BB. Это не гарантированный предел расходов.",
+      ),
+    ],
+    [
+      t(
+        "Multiple accounts, instances and thread attribution",
+        "Несколько аккаунтов, экземпляров и привязка тредов",
+      ),
+      t(
+        "Accounts come from the provider’s resource inventory. Names and emails are never used to merge quota identities. Historical tokens are attributed to local sessions/threads, not assumed to belong to the currently signed-in account. With multiple accounts of one provider, ambiguous quota routing cannot stop the wrong account. BB child threads are separate; native Claude subagents belong to their root session. Unmatched calls stay in an explicit unmapped total.",
+        "Аккаунты получены из реестра ресурсов провайдера. Имена и email не используются для объединения лимитов. Исторические токены привязаны к локальным сессиям и тредам; они не приписываются текущему аккаунту автоматически. При нескольких аккаунтах одного провайдера неоднозначная привязка не должна останавливать чужой аккаунт. Дочерние треды BB отдельные; нативные субагенты Claude относятся к корневой сессии. Не найденные привязки показаны отдельно.",
+      ),
+    ],
+    [
+      t(
+        "Provider directories and privacy",
+        "Каталоги провайдеров и приватность",
+      ),
+      t(
+        "Automatic detection uses CLAUDE_CONFIG_DIR or ~/.claude, and CODEX_HOME or ~/.codex. Only override absolute paths for custom installations. The plugin retains token counts and session/thread metadata, not prompt or tool bodies. Provider-owned usage APIs handle authentication; credentials are not sent to the frontend. No plugin analytics are collected.",
+        "Автоопределение использует CLAUDE_CONFIG_DIR или ~/.claude и CODEX_HOME или ~/.codex. Абсолютный путь нужен только для нестандартной установки. Плагин хранит счётчики и метаданные сессий/тредов, а не тексты промптов и инструментов. Авторизацию обрабатывает API провайдера; секреты не передаются в интерфейс. Собственной аналитики плагин не собирает.",
+      ),
+    ],
+    [
+      t(
+        "Why is “Use a reset” only in the preview?",
+        "Почему «Использовать сброс» только в предпросмотре?",
+      ),
+      t(
+        "The current public provider usage API exposes percentages and reset times, but no reset inventory or reset action. The preview demonstrates the requested design with a disabled demo button. Live widgets never invent reset availability.",
+        "Текущий публичный API расхода провайдера сообщает проценты и время сброса, но не число доступных сбросов или действие сброса. Предпросмотр показывает дизайн с неактивной демонстрационной кнопкой. Рабочие виджеты не выдумывают доступность сбросов.",
+      ),
+    ],
+  ];
+}
 export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "usage",
     title: "Token Limiter",
-    icon: "Shield",
+    icon: "Gauge",
     path: "token-limiter",
     component: UsageGuard,
+  });
+  app.experimental_sidebarFooter.register({
+    kind: "disclosure",
+    id: "usage",
+    label: "Token Limiter usage",
+    icon: "Gauge",
+    component: Footer,
+  });
+  app.experimental_sidebarFooter.register({
+    kind: "disclosure",
+    id: "claude",
+    label: "Token Limiter · Claude Code",
+    icon: "Sparkles",
+    component: ClaudeFooter,
+  });
+  app.experimental_sidebarFooter.register({
+    kind: "disclosure",
+    id: "codex",
+    label: "Token Limiter · Codex",
+    icon: "Code",
+    component: CodexFooter,
   });
 });

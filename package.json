@@ -1,16 +1,16 @@
 {
   "name": "bb-plugin-token-limiter",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "engines": {
-    "bb": ">=0.50",
+    "bb": ">=0.50.1",
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
     "name": "Token Limiter",
-    "description": "Claude Code token accounting, real subscription usage and configurable warning/stop thresholds.",
+    "description": "Claude & Codex usage, bilingual dashboards, thread statistics and configurable token limits. / \u0420\u0430\u0441\u0445\u043e\u0434 Claude \u0438 Codex, \u0441\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043a\u0430 \u0442\u0440\u0435\u0434\u043e\u0432 \u0438 \u043a\u043e\u043d\u0442\u0440\u043e\u043b\u044c \u043b\u0438\u043c\u0438\u0442\u043e\u0432.",
     "branding": {
-      "icon": "Shield"
+      "icon": "./assets/token-limiter.svg"
     },
     "server": "./server.ts",
     "app": "./app.tsx",
@@ -75,6 +75,10 @@
     "scripts",
     "README.md",
     "PLUGIN_OVERVIEW.md",
-    "LICENSE"
-  ]
+    "LICENSE",
+    "*.tsx",
+    "assets",
+    "README.ru.md"
+  ],
+  "author": "Iurii Kononov"
 }

@@ -13,7 +13,13 @@ import { createPlugin } from "../server";
 
 test("public SDK only", async () => {
   const result = await experimental_scanPublicSdkOnly(process.cwd(), {
-    allow: [/^react$/, /^better-sqlite3$/, /^jsdom$/, /^@testing-library\//],
+    allow: [
+      /^react$/,
+      /^better-sqlite3$/,
+      /^jsdom$/,
+      /^@testing-library\//,
+      /^@get-bb\/plugin-sdk\/testing\/app$/,
+    ],
   });
   assert.deepEqual(result.violations, []);
   assert.deepEqual(result.privateDependencies, []);
@@ -44,6 +50,19 @@ test("dispatch blocks over-limit Claude, lets other providers and observation-on
     assert.ok(hook);
     const result = await hook(ctx);
     assert.equal(result.action, "reject");
+    await harness.behavior.setSettings({ codexEnforce: true });
+    assert.equal(
+      (
+        await hook(
+          makeMessageDispatchHookContext({
+            thread: { providerId: "codex" },
+            requestedExecution: { providerId: "codex" },
+          }),
+        )
+      ).action,
+      "reject",
+    );
+    await harness.behavior.setSettings({ codexEnforce: false });
     await harness.behavior.setSettings({ enforce: false });
     assert.equal((await hook(ctx)).action, "proceed");
     await harness.behavior.setSettings({ enforce: true });
@@ -198,6 +217,69 @@ test("an acknowledged stop request is not reported as confirmed while the thread
     const report = (await harness.behavior.callRpc("dashboard", null)) as any;
     assert.ok(report.journal.some((r: any) => r.level === "stop-requested"));
     assert.ok(!report.journal.some((r: any) => r.level === "stopped"));
+  } finally {
+    await harness.lifecycle.dispose();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("Codex never stops one account using a different available account quota", async () => {
+  const home = await mkdtemp(join(tmpdir(), "limiter-routing-"));
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "token-limiter",
+    settings: { codexEnforce: true, contextWarn: 0, contextStop: 0 },
+    sdk: {
+      threads: {
+        context: async () => ({ usage: { usedTokens: 0 } }),
+        listRunning: async () => [],
+      },
+      plugins: {
+        experimental_discoverRpc: async () => [{ pluginId: "provider-codex" }],
+        callRpc: async (a: any) => {
+          if (a.method.endsWith("listResources"))
+            return {
+              resources: ["one", "two"].map((id) => ({
+                id,
+                providerId: "codex",
+                label: id,
+                scope: { kind: "host" },
+              })),
+            };
+          if (a.method.endsWith("getResource"))
+            return {
+              observedAt: Date.now(),
+              usage: {
+                status: a.input.resourceId === "one" ? "ok" : "expired",
+                windows:
+                  a.input.resourceId === "one"
+                    ? [
+                        {
+                          id: "five",
+                          kind: "five-hour",
+                          label: "5-hour",
+                          usedPercent: 100,
+                          resetsAt: null,
+                        },
+                      ]
+                    : [],
+              },
+            };
+          return { ok: true, channels: [] };
+        },
+      },
+    },
+  });
+  try {
+    await createPlugin(bb, { home, skipHookInstall: true });
+    await harness.behavior.callRpc("refresh", null);
+    const hook = harness.registrations.hooks["message.dispatch"];
+    const result = await hook(
+      makeMessageDispatchHookContext({
+        thread: { id: "thr_codex", providerId: "codex" },
+        requestedExecution: { providerId: "codex" },
+      }),
+    );
+    assert.equal(result.action, "proceed");
   } finally {
     await harness.lifecycle.dispose();
     await rm(home, { recursive: true, force: true });

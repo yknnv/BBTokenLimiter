@@ -1,12 +1,13 @@
 # Token Limiter
 
-See where Claude Code tokens go and set your own warning and stop thresholds.
+[English guide](README.md) · [Руководство на русском](README.ru.md)
 
-- Context, subscription percentages, rolling 24-hour tokens and per-session request counts.
-- Input/cache/output breakdown and native-subagent accounting.
-- Individual accounting keys for separate bb installations or container homes.
-- A dashboard, session list, event journal, bb notifications and editable settings.
+Claude Code and Codex usage, real subscription windows, seven-day charts and per-thread statistics. Configure warning/stop thresholds, see recommended defaults and open account widgets from BB's sidebar footer. Accounts are discovered automatically; English and Russian are included. No dependency on the Agent usage display plugin.
 
-Subscription percentages are reported by Claude when available; they are never guessed from tokens. The threshold guard can stop future work, but already-dispatched calls can finish. Initial support is Claude Code. No credentials are bundled or shared between installations.
+Already-dispatched calls can finish. Codex statistics are automatic; Codex stopping is opt-in. Unknown percentages are not zero. Historical tokens are not guessed to belong to the currently signed-in account. Preview widgets use synthetic data; reset actions are demo-only until supported by the provider API.
 
-Read the README for platform coverage, privacy, stopping semantics and multi-container setup.
+Расход Claude Code и Codex, реальные окна подписки, графики за семь дней и статистика по тредам. Настраивайте пороги предупреждения и остановки, смотрите рекомендуемые значения и открывайте виджеты аккаунтов снизу сайдбара BB. Аккаунты обнаруживаются автоматически. Есть русский и английский; зависимости от интерфейсного плагина Agent usage нет.
+
+Уже отправленные запросы могут завершиться. Статистика Codex автоматическая, остановка Codex включается отдельно. Неизвестный процент не считается нулём. История токенов не приписывается текущему аккаунту без оснований. Предпросмотр использует вымышленные данные; действие сброса демонстрационное до появления API провайдера.
+
+**Author / Автор: Iurii Kononov** · MIT

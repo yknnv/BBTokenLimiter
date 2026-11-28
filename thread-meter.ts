@@ -112,7 +112,7 @@ export class ThreadMeter {
     const since = Date.now() - 86400000;
     const rows = this.db
       .prepare(
-        `SELECT t.id,t.title,t.project,t.parent,t.status,t.archived,t.context,t.estimated,t.indexed_at indexedAt,
+        `SELECT t.id,t.title,t.provider,t.project,t.parent,t.status,t.archived,t.context,t.estimated,t.indexed_at indexedAt,
       count(c.id) calls,coalesce(sum(c.native),0) nativeCalls,
       coalesce(sum(c.input),0) input,coalesce(sum(c.write),0) write,coalesce(sum(c.read),0) read,coalesce(sum(c.output),0) output,
       coalesce(sum(c.input+c.write+c.read+c.output),0) total,
@@ -121,7 +121,7 @@ export class ThreadMeter {
       coalesce(sum(CASE WHEN c.timestamp>=? THEN c.output ELSE 0 END),0) dayOutput,
       max(c.timestamp) lastAt,group_concat(DISTINCT c.model) models
       FROM thread_index t LEFT JOIN session_threads s ON s.thread=t.id LEFT JOIN calls c ON c.session=s.session
-      GROUP BY t.id HAVING count(c.id)>0 OR t.provider='claude-code'
+      GROUP BY t.id HAVING count(c.id)>0 OR t.provider IN ('claude-code','codex')
       ORDER BY dayTotal DESC,total DESC LIMIT 200`,
       )
       .all(since, since, since);

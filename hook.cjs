@@ -30,6 +30,7 @@ function contextFromTail(text) {
 function run(input, policy, now = Date.now()) {
   if (!policy.enabled || !policy.enforce || now - policy.updatedAt > 30000)
     return null;
+  const ru = policy.language === "ru";
   const reasons = [...(policy.stopReasons || [])];
   let context = null;
   try {
@@ -57,16 +58,20 @@ function run(input, policy, now = Date.now()) {
     context >= policy.contextStop
   )
     reasons.push(
-      `Контекст ${context.toLocaleString("ru")} ≥ ${policy.contextStop.toLocaleString("ru")}`,
+      `${ru ? "Контекст" : "Context"} ${context.toLocaleString(policy.language)} ≥ ${policy.contextStop.toLocaleString(policy.language)}`,
     );
   const calls = policy.sessionCalls?.[input.session_id] || 0;
   if (policy.sessionCallsStop > 0 && calls >= policy.sessionCallsStop)
-    reasons.push(`Лимит обращений сессии: ${calls}`);
+    reasons.push(
+      `${ru ? "Лимит обращений сессии" : "Session call limit"}: ${calls}`,
+    );
   if (!reasons.length) return null;
   const reason =
     "Token Limiter: " +
     reasons.join("; ") +
-    ". Откройте Token Limiter: сожмите контекст, начните новый тред или измените пороги.";
+    (ru
+      ? ". Откройте Token Limiter: сожмите контекст, начните новый тред или измените пороги."
+      : ". Open Token Limiter: compact context, start a new thread, or adjust thresholds.");
   return input.hook_event_name === "UserPromptSubmit"
     ? { decision: "block", reason }
     : { continue: false, stopReason: reason };

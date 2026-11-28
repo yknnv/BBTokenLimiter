@@ -6,6 +6,8 @@ import { mkdir, readFile, writeFile, rename, copyFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { Accounts } from "./accounts";
+import { CodexCollector } from "./codex-collector";
 import { Collector } from "./collector";
 import { ThreadMeter } from "./thread-meter";
 import {
@@ -21,6 +23,9 @@ import { readQuota, advanceQuotaCache, type QuotaCache } from "./quota";
 const number = z.number().int().min(0).max(1e12);
 const policySchema = z
   .object({
+    language: z.enum(["en", "ru"]),
+    codexConfigDir: z.string().max(4096),
+    codexEnforce: z.boolean(),
     claudeConfigDir: z.string().max(4096),
     enabled: z.boolean(),
     enforce: z.boolean(),
@@ -76,6 +81,27 @@ export async function createPlugin(
     experimental_schema: number,
   });
   const settings = bb.settings.define({
+    language: {
+      type: "select",
+      label: "Language / Язык",
+      options: ["en", "ru"],
+      experimental_optionLabels: { en: "English", ru: "Русский" },
+      default: "en",
+    },
+    codexConfigDir: {
+      type: "string",
+      label: "Advanced: Codex directory override",
+      description:
+        "Leave empty for automatic detection (CODEX_HOME or ~/.codex).",
+      default: "",
+    },
+    codexEnforce: {
+      type: "boolean",
+      label: "Apply stop thresholds to Codex",
+      description:
+        "Off by default for existing installations. Enable after reviewing your context thresholds. Stopping a Codex Goal pauses it.",
+      default: false,
+    },
     claudeConfigDir: {
       type: "string",
       label: "Claude config directory (empty = automatic)",
@@ -93,12 +119,12 @@ export async function createPlugin(
     },
     keyLabel: {
       type: "string",
-      label: "Название ключа учёта / экземпляра",
+      label: "Advanced: BB instance display name",
       default: defaults.keyLabel,
     },
     accountGroup: {
       type: "string",
-      label: "Общая подписка (одинаковое имя для общего Claude)",
+      label: "Advanced: legacy administrator export group",
       default: defaults.accountGroup,
     },
     contextWarn: descriptor(
@@ -139,11 +165,24 @@ export async function createPlugin(
     "CREATE TABLE session_threads(session TEXT PRIMARY KEY,thread TEXT NOT NULL)",
     "CREATE INDEX session_threads_thread ON session_threads(thread)",
     "UPDATE thread_index SET indexed_at=0,identity_seq=0",
+    "ALTER TABLE calls ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude-code'",
+    "CREATE TABLE codex_cursors(path TEXT PRIMARY KEY,inode INTEGER NOT NULL,offset INTEGER NOT NULL,state TEXT NOT NULL,skipping INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX calls_provider_time ON calls(provider,timestamp)",
   ]);
   const instanceId =
     (await bb.storage.kv.get<string>("instance-id")) || randomUUID();
   await bb.storage.kv.set("instance-id", instanceId);
-  let p: Policy = await settings.get();
+  const initial = await settings.get();
+  let p: Policy = {
+    ...defaults,
+    ...initial,
+    language: initial.language === "ru" ? "ru" : "en",
+  };
+  const accounts = new Accounts(bb.sdk.plugins);
+  const codexDir = () =>
+    p.codexConfigDir || process.env.CODEX_HOME || join(home, ".codex");
+  let codexCollector = new CodexCollector(db, codexDir());
+  let codexScan = { pending: true, failed: 0, files: 0 };
   let policyError: string | null = null;
   const validate = () => {
     try {
@@ -233,11 +272,15 @@ export async function createPlugin(
         pluginId: "push-notifications",
         method: "notifications.send",
         input: {
-          title: `Token Limiter · ${p.keyLabel}`,
+          title: "Token Limiter",
           body:
             (level === "stop" && p.enforce
-              ? "Порог остановки: "
-              : "Предупреждение: ") + reason,
+              ? p.language === "ru"
+                ? "Порог остановки: "
+                : "Stop threshold: "
+              : p.language === "ru"
+                ? "Предупреждение: "
+                : "Warning: ") + reason,
           ...(threadId ? { threadId } : {}),
         },
         outputSchema: z.object({
@@ -251,7 +294,7 @@ export async function createPlugin(
       );
     }
   }
-  async function threadDecision(id: string) {
+  async function threadDecision(id: string, provider = "claude-code") {
     const state = await bb.sdk.threads.context({ threadId: id });
     const session = state.usage?.snapshot?.providerSessionId || null;
     let context = state.usage?.usedTokens ?? null;
@@ -272,11 +315,49 @@ export async function createPlugin(
     return {
       context,
       session,
-      decision: decide(p, context, total(daily()), calls, quota),
+      decision: decide(
+        p,
+        context,
+        total(
+          aggregate("WHERE timestamp>=? AND provider=?", [
+            Date.now() - 86400000,
+            provider,
+          ]),
+        ),
+        calls,
+        providerQuota(provider),
+      ),
+    };
+  }
+  function providerQuota(provider: string): Quota {
+    if (provider === "claude-code") return quota;
+    const matches = accounts.value.filter((a) => a.provider === provider);
+    // Without a thread-to-account routing identity, never stop an account using another account's quota.
+    if (matches.length !== 1 || matches[0].status !== "ok")
+      return { checkedAt: 0, status: "unknown", windows: [] };
+    const a = matches[0];
+    return {
+      checkedAt: a.observedAt || 0,
+      status: a.status,
+      windows: a.windows.map((w) => ({
+        name: w.label,
+        percent: w.usedPercent,
+        resetsAt: w.resetsAt,
+      })),
     };
   }
   async function writePolicy() {
-    const accountDecision = decide(p, null, total(daily()), 0, quota);
+    const accountDecision = decide(
+      p,
+      null,
+      total(
+        aggregate("WHERE timestamp>=? AND provider='claude-code'", [
+          Date.now() - 86400000,
+        ]),
+      ),
+      0,
+      quota,
+    );
     const sessionCalls = Object.fromEntries(
       (
         db
@@ -286,6 +367,7 @@ export async function createPlugin(
     );
     await atomic(join(stateDirectory, "policy.json"), {
       updatedAt: Date.now(),
+      language: p.language,
       enabled: p.enabled && !policyError && !disposed,
       enforce: p.enforce,
       contextStop: p.contextStop,
@@ -356,6 +438,8 @@ export async function createPlugin(
     if (running) return running;
     running = (async () => {
       scanState = await collector.scan(signal);
+      codexScan = await codexCollector.scan(signal);
+      await accounts.refresh();
       lastScan = Date.now();
       if (quotaCache!.source !== quotaSource())
         quotaCache = {
@@ -364,7 +448,10 @@ export async function createPlugin(
           nextAttemptAt: 0,
           failures: 0,
         };
-      if (Date.now() >= quotaCache!.nextAttemptAt) {
+      const claudeAccounts = accounts.value.filter(
+        (a) => a.provider === "claude-code",
+      );
+      if (!accounts.available && Date.now() >= quotaCache!.nextAttemptAt) {
         const reading = await loadQuota(join(configDir(), ".credentials.json"));
         if (disposed || signal?.aborted) return;
         quotaCache = advanceQuotaCache(
@@ -375,11 +462,53 @@ export async function createPlugin(
         );
         await bb.storage.kv.set("quota-cache", quotaCache);
       }
-      quota = quotaCache!.value;
+      quota = !accounts.available
+        ? quotaCache!.value
+        : { checkedAt: 0, status: "unknown", windows: [] };
+      if (claudeAccounts.length === 1) {
+        const a = claudeAccounts[0];
+        quota = {
+          checkedAt: a.status === "ok" ? a.observedAt || 0 : 0,
+          status: a.status,
+          windows: a.windows.map((w) => ({
+            name: w.label,
+            percent: w.usedPercent,
+            resetsAt: w.resetsAt,
+          })),
+        };
+      }
       if (disposed || signal?.aborted) return;
       await writePolicy();
-      const global = decide(p, null, total(daily()), 0, quota);
+      const global = decide(
+        p,
+        null,
+        total(
+          aggregate("WHERE timestamp>=? AND provider='claude-code'", [
+            Date.now() - 86400000,
+          ]),
+        ),
+        0,
+        quota,
+      );
       await notify("account", global.level, global.reasons);
+      const codexGlobal = decide(
+        p,
+        null,
+        total(
+          aggregate("WHERE timestamp>=? AND provider='codex'", [
+            Date.now() - 86400000,
+          ]),
+        ),
+        0,
+        providerQuota("codex"),
+      );
+      await notify(
+        "account:codex",
+        !p.codexEnforce && codexGlobal.level === "stop"
+          ? "warn"
+          : codexGlobal.level,
+        codexGlobal.reasons,
+      );
       const list = await bb.sdk.threads.listRunning();
       for (const id of pendingStops.keys())
         if (!list.some((x) => x.id === id)) list.push({ id, hostId: null });
@@ -399,18 +528,24 @@ export async function createPlugin(
             pendingStops.delete(item.id);
             continue;
           }
-          if (t.providerId !== "claude-code") continue;
-          const info = await threadDecision(item.id);
+          if (t.providerId !== "claude-code" && t.providerId !== "codex")
+            continue;
+          const info = await threadDecision(item.id, t.providerId);
           active.set(item.id, { title: t.title || item.id, ...info });
           await notify(
             item.id,
-            info.decision.level,
+            t.providerId === "codex" &&
+              !p.codexEnforce &&
+              info.decision.level === "stop"
+              ? "warn"
+              : info.decision.level,
             info.decision.reasons,
             item.id,
           );
           if (
             p.enabled &&
             p.enforce &&
+            (t.providerId !== "codex" || p.codexEnforce) &&
             !policyError &&
             info.decision.level === "stop"
           ) {
@@ -455,7 +590,9 @@ export async function createPlugin(
   bb.experimental_hooks.on("message.dispatch", async (ctx) => {
     if (!p.enabled || !p.enforce) return { action: "proceed" };
     const provider = ctx.requestedExecution.providerId || ctx.thread.providerId;
-    if (provider !== "claude-code") return { action: "proceed" };
+    if (provider !== "claude-code" && provider !== "codex")
+      return { action: "proceed" };
+    if (provider === "codex" && !p.codexEnforce) return { action: "proceed" };
     if (
       compacting.has(ctx.thread.id) ||
       /^\/compact(?:\s|$)/.test(ctx.input.text.trim())
@@ -464,9 +601,12 @@ export async function createPlugin(
     if (policyError)
       return {
         action: "reject",
-        message: "Token Limiter: исправьте настройки: " + policyError,
+        message:
+          "Token Limiter: " +
+          (p.language === "ru" ? "исправьте настройки: " : "fix settings: ") +
+          policyError,
       };
-    const info = await threadDecision(ctx.thread.id);
+    const info = await threadDecision(ctx.thread.id, provider);
     if (info.decision.level === "stop") {
       await notify(
         "dispatch:" + ctx.thread.id,
@@ -479,18 +619,23 @@ export async function createPlugin(
         message:
           "Token Limiter: " +
           info.decision.reasons.join("; ") +
-          ". Откройте Token Limiter для настроек или сжатия контекста.",
+          (p.language === "ru"
+            ? ". Откройте Token Limiter для настроек или сжатия контекста."
+            : ". Open Token Limiter to adjust settings or compact context."),
       };
     }
     return { action: "proceed" };
   });
   settings.onChange((next) => {
     const old = configDir();
-    p = next;
+    const oldCodex = codexDir();
+    p = { ...next, language: next.language === "ru" ? "ru" : "en" };
     validate();
     settingsTask = settingsTask
       .then(async () => {
         if (disposed) return;
+        if (oldCodex !== codexDir())
+          codexCollector = new CodexCollector(db, codexDir());
         if (configDir() !== old) {
           transcriptRoot = join(configDir(), "projects");
           collector = new Collector(db, transcriptRoot);
@@ -561,6 +706,18 @@ export async function createPlugin(
       policyError,
       instanceId,
       quota,
+      accounts: accounts.value,
+      codexScan,
+      providers: db
+        .prepare(
+          "SELECT provider,count(*) calls,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls WHERE timestamp>=? GROUP BY provider",
+        )
+        .all(Date.now() - 86400000),
+      history: db
+        .prepare(
+          "SELECT provider,CAST(timestamp/3600000 AS INTEGER)*3600000 hour,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls WHERE timestamp>=? GROUP BY provider,hour ORDER BY hour",
+        )
+        .all(Date.now() - 7 * 86400000),
       scan: { ...scanState, lastScan },
       hookStatus,
       threadStats: threadMeter.report(),
@@ -573,7 +730,7 @@ export async function createPlugin(
         .all(Date.now() - 86400000),
       sessions: db
         .prepare(
-          "SELECT session, max(project) project,count(*) calls,sum(native) nativeCalls,sum(input) input,sum(write) write,sum(read) read,sum(output) output,max(timestamp) lastAt FROM calls WHERE timestamp>=? GROUP BY session ORDER BY sum(input+write+read+output) DESC LIMIT 50",
+          "SELECT session,provider, max(project) project,count(*) calls,sum(native) nativeCalls,sum(input) input,sum(write) write,sum(read) read,sum(output) output,max(timestamp) lastAt FROM calls WHERE timestamp>=? GROUP BY provider,session ORDER BY sum(input+write+read+output) DESC LIMIT 50",
         )
         .all(Date.now() - 86400000),
       active: [...active.entries()].map(([threadId, v]) => ({
@@ -594,6 +751,7 @@ export async function createPlugin(
       return p;
     },
     refresh: async () => {
+      await accounts.refresh(true);
       await refresh();
       return { ok: true };
     },
@@ -612,7 +770,7 @@ export async function createPlugin(
   });
   bb.cli.register({
     name: "token-limiter",
-    summary: "Учёт Claude и пороги остановки",
+    summary: "Claude & Codex usage and thresholds / Расход и лимиты",
     commands: [
       {
         name: "status",
