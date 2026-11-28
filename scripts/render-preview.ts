@@ -99,7 +99,7 @@ try {
           .join("") +
         "</nav>",
     );
-    const full = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Limiter — ${label}</title><style>html{color-scheme:dark}body{margin:0;background:#111315;--background:#111315;--card:#191c20;--foreground:#edf0f4;--muted-foreground:#9ca4b0;--border:#30353e}</style>${html}</html>`;
+    const full = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Limiter — ${label}</title><style>html{color-scheme:dark}html,body{height:100%;overflow:hidden}body>div{height:100%;display:flex;flex-direction:column;overflow:hidden}body{margin:0;background:#111315;--background:#111315;--card:#191c20;--foreground:#edf0f4;--muted-foreground:#9ca4b0;--border:#30353e}</style>${html}</html>`;
     await writeFile(join(output, id + ".html"), full);
     pages.push(id + ".html");
   }
