@@ -1,15 +1,25 @@
-# Token Limiter
+## What you get
 
-[English guide](README.md) · [Руководство на русском](README.ru.md)
+See Claude Code, Codex and OpenCode usage in a dashboard and a shared sidebar widget. Compare threads with sortable columns, filter local history by thread, account or provider, and inspect seven-day charts and token composition.
 
-Claude Code, Codex and OpenCode usage, real subscription windows, seven-day charts and per-thread statistics. Configure warning/stop thresholds, see recommended defaults and open account widgets from BB's sidebar footer. Accounts are discovered automatically; English and Russian are included. No dependency on the Agent usage display plugin.
+Set your own warning and stop thresholds for thread context, provider subscription windows, rolling daily tokens and session calls. The thread header shows progress toward your configured threshold and provides context compaction. Choose automatic compaction or a fresh-thread continuation when context reaches its stop threshold.
 
-Already-dispatched calls can finish. Codex statistics are automatic; Codex stopping is opt-in. Unknown percentages are not zero. Historical tokens are not guessed to belong to the currently signed-in account. Preview widgets use synthetic data; reset actions are demo-only until supported by the provider API.
+## Requirements and limits
 
-Расход Claude Code, Codex и OpenCode, реальные окна подписки, графики за семь дней и статистика по тредам. Настраивайте пороги предупреждения и остановки, смотрите рекомендуемые значения и открывайте виджеты аккаунтов снизу сайдбара BB. Аккаунты обнаруживаются автоматически. Есть русский и английский; зависимости от интерфейсного плагина Agent usage нет.
+Use your separately installed BB providers and their accounts or subscriptions. Requires BB 0.50.1+; OpenCode SQLite import requires Node 22+ or Bun. No API keys are entered into this plugin. Compaction uses the provider and consumes allowance.
 
-Уже отправленные запросы могут завершиться. Статистика Codex автоматическая, остановка Codex включается отдельно. Неизвестный процент не считается нулём. История токенов не приписывается текущему аккаунту без оснований. Предпросмотр использует вымышленные данные; действие сброса демонстрационное до появления API провайдера.
+Subscription percentages are account-wide; context thresholds apply to each thread. Already-dispatched requests may complete. Stops happen between steps and are not a guaranteed billing cap. Codex and OpenCode stops are opt-in. Unknown quota is not zero; historical tokens without verified account identity are not assigned to the current login.
+
+## Русский
+
+Расход Claude Code, Codex и OpenCode — на общем обзоре и в виджете сайдбара. Сравнивайте треды с сортировкой по столбцам, фильтруйте историю по треду, аккаунту и провайдеру, смотрите графики за семь дней и структуру токенов.
+
+Настраивайте предупреждения и остановку по контексту треда, окнам подписки, суточному бюджету и числу обращений. В шапке треда показан процент от вашего порога и доступна кнопка сжатия. При достижении порога можно автоматически сжать контекст или продолжить в новом треде.
+
+Нужны отдельно установленные провайдеры BB и их аккаунты или подписки. Требуется BB 0.50.1+; импорт SQLite OpenCode — Node 22+ либо Bun. Сжатие расходует лимит провайдера. Проценты подписки общие для аккаунта, контекст — отдельный для треда. Уже отправленный запрос может завершиться; это не гарантированный предел оплаты. Остановка Codex/OpenCode включается отдельно. Неизвестный расход не считается нулевым.
+
+Скриншоты показывают интерфейс с демонстрационными данными. English and Russian interfaces are included; screenshots use demonstration data.
 
 **Author / Автор: Iurii Kononov** · MIT
 
-Native per-thread context compaction (manual or automatic at your threshold), explicit account-wide subscription scope and read-only OpenCode SQLite accounting. / Штатное сжатие контекста треда вручную или по порогу, явная область лимитов подписки и учёт OpenCode из SQLite только на чтение.
+[English documentation](https://github.com/yknnv/BBTokenLimiter/blob/main/README.md) · [Документация на русском](https://github.com/yknnv/BBTokenLimiter/blob/main/README.ru.md)

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-token-limiter",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "type": "module",
   "engines": {
     "bb": ">=0.50.1",
@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Token Limiter",
-    "description": "Claude, Codex & OpenCode usage, thread context compaction and configurable limits. / Расход, сжатие контекста и контроль лимитов.",
+    "description": "Track usage and stop agents at your context and subscription thresholds. Compare Claude Code, Codex and OpenCode threads using your provider accounts; context compaction consumes provider allowance. Следите за расходом и останавливайте агентов по порогам контекста и подписки. Сравнивайте треды Claude Code, Codex и OpenCode; нужны аккаунты провайдеров, сжатие расходует их лимит.",
     "branding": {
       "icon": "./assets/token-limiter.svg"
     },
@@ -78,7 +78,29 @@
     "LICENSE",
     "*.tsx",
     "assets",
-    "README.ru.md"
+    "README.ru.md",
+    "screenshots"
   ],
-  "author": "Iurii Kononov"
+  "author": "Iurii Kononov",
+  "keywords": [
+    "bb-plugin",
+    "token-usage",
+    "context",
+    "quota",
+    "claude-code",
+    "codex",
+    "opencode",
+    "thread-statistics"
+  ],
+  "bbMarketplace": {
+    "category": "token-usage-and-limits",
+    "secondaryCategories": [
+      "thread-management"
+    ],
+    "screenshots": [
+      "./screenshots/overview.jpg",
+      "./screenshots/threads.jpg",
+      "./screenshots/settings.jpg"
+    ]
+  }
 }

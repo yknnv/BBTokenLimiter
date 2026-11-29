@@ -90,6 +90,14 @@ const data: any = {
     pending: 0,
   },
 };
+if (process.argv.includes("--marketplace")) {
+  data.accounts = demoAccounts().map((a, i) => ({
+    ...a,
+    email: null,
+    label: i === 0 ? "Personal account" : "Work account",
+  }));
+  data.scan = { failed: 0, pending: false };
+}
 await mkdir(output, { recursive: true });
 const slot = renderSlot(
   app.navPanels[0],
@@ -205,7 +213,7 @@ try {
     { rpc: { footer: () => data, refresh: () => ({ ok: true }) } },
   );
   try {
-    await footer.findByRole("heading", { name: "OpenCode" });
+    await footer.findByRole("heading", { name: "Claude Code" });
     const part = footer.container.innerHTML;
     await writeFile(
       join(output, "footer.html"),
