@@ -113,7 +113,7 @@ export function mountFooterIndicator(
   reload.dataset.tokenLimiterRefresh = "";
   reload.textContent = "↻";
   reload.style.cssText =
-    "display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:26px;height:26px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted-foreground,#9ca4b0);font-size:17px;cursor:pointer";
+    "display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;vertical-align:middle;line-height:1;width:26px;height:26px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted-foreground,#9ca4b0);font-size:17px;cursor:pointer";
   const onClick = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -132,6 +132,11 @@ export function mountFooterIndicator(
       if (button) {
         const target = button;
         const props = {
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          verticalAlign: "middle",
+          lineHeight: "1",
           width: "auto",
           maxWidth: "none",
           paddingLeft: "7px",
@@ -142,6 +147,26 @@ export function mountFooterIndicator(
         const old = new Map(
           Object.keys(props).map((k) => [k, (target.style as any)[k]]),
         );
+        // BB's tooltip wrapper is a block by default. Keep both owned controls
+        // in one flex row instead of letting the refresh button wrap below.
+        const wrapper = target.closest<HTMLElement>("[data-footer-item]");
+        const wrapperProps = {
+          display: "inline-flex",
+          alignItems: "center",
+          flexWrap: "nowrap",
+          whiteSpace: "nowrap",
+          gap: "2px",
+          verticalAlign: "middle",
+        } as const;
+        const wrapperOld = new Map(
+          Object.keys(wrapperProps).map((k) => [
+            k,
+            wrapper ? (wrapper.style as any)[k] : "",
+          ]),
+        );
+        if (wrapper && wrapper !== target)
+          for (const [key, value] of Object.entries(wrapperProps))
+            (wrapper.style as any)[key] = value;
         const previousTitle = target.getAttribute("title");
         const previousDescription = target.getAttribute("aria-description");
         for (const [key, value] of Object.entries(props))
@@ -153,6 +178,10 @@ export function mountFooterIndicator(
           for (const [key, value] of Object.entries(props))
             if ((target.style as any)[key] === value)
               (target.style as any)[key] = old.get(key) || "";
+          if (wrapper && wrapper !== target)
+            for (const [key, value] of Object.entries(wrapperProps))
+              if ((wrapper.style as any)[key] === value)
+                (wrapper.style as any)[key] = wrapperOld.get(key) || "";
           if (previousTitle === null) target.removeAttribute("title");
           else target.setAttribute("title", previousTitle);
           if (previousDescription === null)

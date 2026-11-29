@@ -42,7 +42,11 @@ test("owned footer decoration updates, preserves native disclosure and cleans up
     b.setAttribute("title", "original");
     b.style.width = "26px";
     b.innerHTML = "<svg></svg>";
-    row.append(b);
+    const wrapper = doc.createElement("span");
+    wrapper.dataset.footerItem = "plugin:token-limiter/usage";
+    wrapper.style.display = "block";
+    wrapper.append(b);
+    row.append(wrapper);
     return b;
   };
   let b = create(),
@@ -74,6 +78,7 @@ test("owned footer decoration updates, preserves native disclosure and cleans up
   ).click();
   assert.equal(refreshed, 1);
   assert.equal(opened, 1);
+  const oldWrapper = b.parentElement!;
   b.remove();
   b = create();
   await new Promise((r) => setTimeout(r, 0));
@@ -82,6 +87,8 @@ test("owned footer decoration updates, preserves native disclosure and cleans up
   controller.abort();
   dispose();
   assert.equal(b.style.width, "26px");
+  assert.equal(b.parentElement!.style.display, "block");
+  assert.equal(oldWrapper.style.display, "block");
   assert.equal(b.title, "original");
   assert.equal(doc.querySelector("[data-token-limiter-badge]"), null);
   assert.equal(doc.querySelector("[data-token-limiter-refresh]"), null);
