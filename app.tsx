@@ -19,6 +19,7 @@ import type { Account } from "./accounts";
 import { ThreadProgress } from "./thread-progress";
 import { emptyFilter, type DetailFilter } from "./detail-scope";
 import type { LimitProgress } from "./progress";
+import { providerIds } from "./providers";
 import { styles } from "./styles";
 import {
   footerLabel,
@@ -92,7 +93,7 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
   const now = Math.floor(Date.now() / 86400000) * 86400000;
   const days = Array.from({ length: 7 }, (_, i) => now - (6 - i) * 86400000);
   const sums = days.map((day) =>
-    ["claude-code", "codex"].map((provider) =>
+    providerIds.map((provider) =>
       rows
         .filter(
           (r) =>
@@ -101,7 +102,7 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
         .reduce((s, r) => s + total(r), 0),
     ),
   );
-  const max = Math.max(1, ...sums.map((a) => a[0] + a[1]));
+  const max = Math.max(1, ...sums.map((a) => a.reduce((s, v) => s + v, 0)));
   const nf = new Intl.NumberFormat(lang, {
     notation: "compact",
     maximumFractionDigits: 1,
@@ -111,6 +112,7 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
       <div className="tl-legend">
         <span style={{ "--series": "#a393f4" } as any}>Claude Code</span>
         <span style={{ "--series": "#67c6a3" } as any}>Codex</span>
+        <span style={{ "--series": "#e5bd48" } as any}>OpenCode</span>
         <small>
           {t(
             "All tokens, including cache · UTC days",
@@ -158,7 +160,9 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
                   ": Claude " +
                   nf.format(sums[i][0]) +
                   ", Codex " +
-                  nf.format(sums[i][1])}
+                  nf.format(sums[i][1]) +
+                  ", OpenCode " +
+                  nf.format(sums[i][2])}
               </title>
               <rect
                 x={x}
@@ -175,6 +179,14 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
                 height={heights[1]}
                 rx="3"
                 fill="#67c6a3"
+              />
+              <rect
+                x={x}
+                y={155 - heights[0] - heights[1] - heights[2]}
+                width="40"
+                height={heights[2]}
+                rx="3"
+                fill="#e5bd48"
               />
               <text
                 x={x + 20}
@@ -435,7 +447,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
     output: 0,
   };
   const switchField = (
-    key: "enabled" | "enforce" | "codexEnforce" | "autoContinue",
+    key: "enabled" | "enforce" | "codexEnforce" | "opencodeEnforce",
     title: string,
     help: string,
   ) => (
@@ -508,7 +520,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
               <p>
                 {t(
                   "Claude & Codex · usage, context and limits",
-                  "Claude и Codex · расход, контекст и лимиты",
+                  "Claude, Codex и OpenCode · расход, контекст и лимиты",
                 )}
               </p>
             </div>
@@ -557,7 +569,9 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
             {data.policyError}
           </div>
         )}
-        {(data?.scan?.pending || data?.codexScan?.pending) && (
+        {(data?.scan?.pending ||
+          data?.codexScan?.pending ||
+          data?.opencodeScan?.pending) && (
           <div className="tl-notice" style={{ marginBottom: 16 }}>
             {t(
               "Importing local history. Totals are incomplete until the scan finishes.",
@@ -565,7 +579,9 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
             )}
           </div>
         )}
-        {(data?.scan?.failed > 0 || data?.codexScan?.failed > 0) && (
+        {(data?.scan?.failed > 0 ||
+          data?.codexScan?.failed > 0 ||
+          data?.opencodeScan?.failed > 0) && (
           <div className="tl-notice" style={{ marginBottom: 16 }}>
             {t(
               "Some log records are unavailable or too large. Statistics may be incomplete.",
@@ -649,6 +665,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                   </option>
                   <option value="claude-code">Claude Code</option>
                   <option value="codex">Codex</option>
+                  <option value="acp-opencode">OpenCode</option>
                 </select>
               </label>
               <button onClick={() => setDetailFilter({ ...emptyFilter })}>
@@ -1096,23 +1113,73 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                       "Блокировать новые запросы и останавливать треды BB между шагами. Рекомендуется: вкл.",
                     ),
                   )}
-                  {switchField(
-                    "autoContinue",
-                    t(
-                      "Continue automatically at context limit",
-                      "Автоматически продолжать при заполнении контекста",
-                    ),
-                    t(
-                      "Creates a fresh sibling thread with the task and a short handoff. Keeps the workspace and provider options. Never bypasses subscription/daily caps. Maximum 3 continuations per chain per 24 hours. Recommended default: off.",
-                      "Создаёт новый соседний тред с задачей и короткой передачей. Сохраняет рабочую среду и параметры провайдера. Не обходит подписку и суточный бюджет. До 3 продолжений на цепочку за 24 часа. По умолчанию: выкл.",
-                    ),
-                  )}
+                  <label className="tl-field" style={{ margin: "20px 0" }}>
+                    <strong>
+                      {t(
+                        "At 100% of a thread's context threshold",
+                        "При 100% порога контекста треда",
+                      )}
+                    </strong>
+                    <select
+                      value={
+                        policy.autoCompact
+                          ? "compact"
+                          : policy.autoContinue
+                            ? "new"
+                            : "stop"
+                      }
+                      onChange={(e) => {
+                        setPolicy({
+                          ...policy,
+                          autoCompact: e.target.value === "compact",
+                          autoContinue: e.target.value === "new",
+                        });
+                        setDirty(true);
+                      }}
+                    >
+                      <option value="stop">
+                        {t(
+                          "Stop and let me decide",
+                          "Остановить и дать мне выбрать",
+                        )}
+                      </option>
+                      <option value="compact">
+                        {t(
+                          "Compact this thread automatically",
+                          "Автоматически сжать этот тред",
+                        )}
+                      </option>
+                      <option value="new">
+                        {t(
+                          "Continue in a new thread",
+                          "Продолжить в новом треде",
+                        )}
+                      </option>
+                    </select>
+                    <small>
+                      {t(
+                        "100% means the context stop value below, not subscription usage. Compaction uses the provider's native summary, costs usage and keeps this thread. New-thread continuation keeps the workspace and a short task handoff (max 3 per chain/day). Neither action bypasses subscription or daily caps. Default: stop.",
+                        "100% — значение «Контекст: остановка» ниже, а не расход подписки. Сжатие использует штатное резюме провайдера, расходует лимит и сохраняет этот тред. Новый тред сохраняет рабочую среду и краткую передачу задачи (до 3 продолжений на цепочку в сутки). Оба действия соблюдают лимиты подписки и суточный бюджет. По умолчанию: остановка.",
+                      )}
+                    </small>
+                  </label>
                   {switchField(
                     "codexEnforce",
                     t("Apply stops to Codex", "Применять остановку к Codex"),
                     t(
                       "Statistics are always collected. Recommended: off until thresholds are reviewed. Stopping a Codex Goal pauses it.",
                       "Статистика собирается всегда. Рекомендуется: выкл. до проверки порогов. Остановка Codex Goal ставит цель на паузу.",
+                    ),
+                  )}
+                  {switchField(
+                    "opencodeEnforce",
+                    t(
+                      "Apply stops to OpenCode",
+                      "Применять остановку к OpenCode",
+                    ),
+                    t(
+                      "Local token statistics are collected automatically. Default: observe only. OpenCode Go quota is separate from providers routed through OpenCode.",
+                      "Локальная статистика собирается автоматически. По умолчанию: только наблюдение. Лимиты OpenCode Go отдельны от провайдеров, используемых через OpenCode.",
                     ),
                   )}
                 </section>
@@ -1125,11 +1192,16 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                     )}
                   </small>
                   <div className="tl-limit">
-                    <h3>{t("Context size", "Размер контекста")}</h3>
+                    <h3>
+                      {t(
+                        "Context size · per thread",
+                        "Размер контекста · для каждого треда",
+                      )}
+                    </h3>
                     <p>
                       {t(
-                        "Tokens in the current conversation. Start a new thread or compact before continuing.",
-                        "Токены текущего диалога. Создайте новый тред или сожмите контекст перед продолжением.",
+                        "Each thread is checked separately against these values. This is the latest conversation size, not accumulated subscription spending. 100% in a thread means reaching its configured stop threshold.",
+                        "Каждый тред проверяется отдельно по этим значениям. Это размер текущего контекста диалога, а не накопленный расход подписки. 100% в треде — достижение настроенного ниже порога остановки.",
                       )}
                     </p>
                     <div className="tl-pair">
@@ -1150,11 +1222,16 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                     </div>
                   </div>
                   <div className="tl-limit">
-                    <h3>{t("Subscription usage", "Расход подписки")}</h3>
+                    <h3>
+                      {t(
+                        "Subscription usage · whole account",
+                        "Расход подписки · весь аккаунт",
+                      )}
+                    </h3>
                     <p>
                       {t(
-                        "Actual provider percentage. Missing or stale measurements never count as zero. For multiple accounts of one provider, quota stops are disabled unless routing is unambiguous.",
-                        "Реальный процент провайдера. Неточные или устаревшие данные не считаются нулём. При нескольких аккаунтах одного провайдера остановка по подписке отключена без однозначной привязки.",
+                        "Account-wide usage including other threads and devices. Each 5-hour, weekly or model-specific window is checked separately against these percentages; windows are not added together. Missing or stale values are unknown. Ambiguous account routing disables subscription stops.",
+                        "Общий расход аккаунта, включая другие треды и устройства. Каждое окно — 5 часов, неделя или отдельная модель — проверяется по этим процентам отдельно; окна не складываются. Неточные или устаревшие данные считаются неизвестными. Без однозначной привязки к аккаунту остановка по подписке отключена.",
                       )}
                     </p>
                     <div className="tl-pair">
@@ -1174,8 +1251,8 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                   <div className="tl-limit">
                     <h3>
                       {t(
-                        "Local token budget · rolling 24 hours",
-                        "Локальный бюджет токенов · скользящие 24 часа",
+                        "Local token budget · all threads of a provider in this BB · rolling 24 hours",
+                        "Локальный бюджет · все треды провайдера в этом BB · 24 часа",
                       )}
                     </h3>
                     <p>
@@ -1227,6 +1304,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                       [
                         "claudeConfigDir",
                         "codexConfigDir",
+                        "opencodeDbPath",
                         "keyLabel",
                         "accountGroup",
                       ] as const
@@ -1243,24 +1321,29 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                                   "Codex directory override",
                                   "Переопределить каталог Codex",
                                 )
-                              : key === "keyLabel"
-                                ? t("BB instance name", "Имя экземпляра BB")
-                                : t(
-                                    "Legacy administrator group",
-                                    "Старая группа администратора",
-                                  )}
+                              : key === "opencodeDbPath"
+                                ? t(
+                                    "OpenCode database override",
+                                    "Переопределить базу OpenCode",
+                                  )
+                                : key === "keyLabel"
+                                  ? t("BB instance name", "Имя экземпляра BB")
+                                  : t(
+                                      "Legacy administrator group",
+                                      "Старая группа администратора",
+                                    )}
                         </span>
                         <input
                           value={policy[key]}
                           placeholder={
-                            key.endsWith("Dir")
+                            key.endsWith("Dir") || key === "opencodeDbPath"
                               ? t("Automatic", "Автоматически")
                               : ""
                           }
                           onChange={(e) => change(key, e.target.value)}
                         />
                         <small>
-                          {key.endsWith("Dir")
+                          {key.endsWith("Dir") || key === "opencodeDbPath"
                             ? t(
                                 "Leave empty: uses the provider environment and standard home directory. Override only for a custom installation.",
                                 "Оставьте пустым: используется окружение провайдера и стандартный домашний каталог. Меняйте только для нестандартной установки.",
@@ -1301,6 +1384,26 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                     <p>{a}</p>
                   </details>
                 ))}
+                {data.storage && (
+                  <section className="tl-card">
+                    <h3>
+                      {t("Local data storage", "Локальное хранение данных")}
+                    </h3>
+                    <p>
+                      {t(
+                        "Counters and metadata stay on this BB server. These paths belong to the server, not your phone or desktop.",
+                        "Счётчики и метаданные хранятся на этом сервере BB. Это пути на сервере, а не на телефоне или компьютере.",
+                      )}
+                    </p>
+                    {Object.entries(data.storage).map(([k, v]) => (
+                      <p key={k} style={{ overflowWrap: "anywhere" }}>
+                        <strong>{k}</strong>
+                        <br />
+                        <code>{String(v)}</code>
+                      </p>
+                    ))}
+                  </section>
+                )}
                 <small>Token Limiter · Iurii Kononov · MIT</small>
               </div>
             )}
@@ -1346,6 +1449,26 @@ function help(lang: Lang) {
       t(
         "These were manually assigned names in one administrator’s deployment. They are not accounts, credentials or built-in defaults. The normal interface now shows actual provider accounts. Optional instance summaries keep administrator-chosen display names.",
         "Это вручную заданные названия в одной серверной установке. Они не являются аккаунтами, секретами или стандартными значениями. Основной интерфейс теперь показывает аккаунты провайдеров. В необязательных сводках экземпляров остаются имена, выбранные администратором.",
+      ),
+    ],
+    [
+      t(
+        "How many tokens does my subscription include?",
+        "Сколько токенов входит в подписку?",
+      ),
+      t(
+        "The provider usage API reports percentages, reset times and sometimes model-specific windows, not a fixed token capacity for 5 hours or a week. Capacity may depend on the plan, model and workload. The plugin does not invent token allowances or derive them from percentages. A routed OpenCode model uses its own provider's plan; OpenCode Go is a separate subscription.",
+        "API расхода провайдера сообщает проценты, время сброса и иногда отдельные окна моделей, а не фиксированное число токенов на 5 часов или неделю. Объём может зависеть от плана, модели и нагрузки. Плагин не придумывает лимиты в токенах и не вычисляет их из процентов. Модель через OpenCode использует тариф своего провайдера; OpenCode Go — отдельная подписка.",
+      ),
+    ],
+    [
+      t(
+        "Automatic and manual context compaction",
+        "Автоматическое и ручное сжатие контекста",
+      ),
+      t(
+        "Use Compact context in the thread header, or choose automatic compaction in Settings. It triggers at 100% of the configured per-thread context stop threshold. The original queued input stays in BB and is retried after compaction. Failed automatic compaction is not retried in a paid loop; retry manually. Native compaction consumes usage and does not restore subscription quota. Paused Codex Goals stay paused.",
+        "Нажмите «Сжать контекст» в шапке треда или выберите автоматическое сжатие в настройках. Оно срабатывает на 100% настроенного порога остановки контекста отдельного треда. Исходное сообщение сохраняется в очереди BB и повторяется после сжатия. Неудачное автосжатие не повторяется в платном цикле; повторите вручную. Сжатие расходует лимит и не восстанавливает подписку. Приостановленные Codex Goal остаются на паузе.",
       ),
     ],
     [

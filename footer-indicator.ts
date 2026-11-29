@@ -1,3 +1,4 @@
+import { providerTitle } from "./providers";
 import type { Account } from "./accounts";
 export const footerLabel = "Token Limiter usage";
 export type FooterReading = {
@@ -51,7 +52,7 @@ export function compactUsage(value: FooterReading, now = Date.now()) {
   const details = rows
     .map(
       ({ a, percent: p }) =>
-        (a.provider === "codex" ? "Codex" : "Claude Code") +
+        providerTitle(a.provider) +
         ": " +
         (p < 0 ? "—" : p + "%") +
         (p >= 0

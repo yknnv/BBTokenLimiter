@@ -2,7 +2,7 @@
 
 [English](README.md) · [Русский](README.ru.md)
 
-**Claude Code and Codex usage, thread statistics and configurable limits for [BB](https://getbb.app).** By **Iurii Kononov** · MIT.
+**Claude Code, Codex and OpenCode usage, thread statistics and configurable limits for [BB](https://getbb.app).** By **Iurii Kononov** · MIT.
 
 Connect a provider in BB and open Token Limiter. Accounts appear automatically: you do not need to create an “accounting key”, enter credentials again or find a configuration directory.
 
@@ -60,7 +60,7 @@ The in-app **Help** explains every threshold, measurement, directory override, a
 
 A message such as `Context: 100,269 tokens` refers to **that thread**, not necessarily its parent. The header shows `100.3% · 100,269 / 100,000` for the default stop threshold. This percentage is relative to the plugin threshold, not the model context window.
 
-Choose **Continue in a new thread** in the header, or enable **Continue automatically at context limit** in Settings (`autoContinue`). It defaults off in public installations. The plugin confirms the source has stopped, creates a fresh sibling in the same workspace, preserves provider/model/permissions/reasoning/service tier, and carries bounded recent task instructions, available todo state and a source reference. It does not copy the full conversation or fork provider history. Attachments in the currently blocked dispatch are preserved. The original thread and files remain available.
+Choose **Continue in a new thread** in the header, or choose **Continue in a new thread** under **At 100% of a thread’s context threshold** in Settings (`autoContinue`). It defaults off in public installations. The plugin confirms the source has stopped, creates a fresh sibling in the same workspace, preserves provider/model/permissions/reasoning/service tier, and carries bounded recent task instructions, available todo state and a source reference. It does not copy the full conversation or fork provider history. Attachments in the currently blocked dispatch are preserved. The original thread and files remain available.
 
 The blocked response and header point to the continuation. If it already exists, a repeat is redirected to it rather than creating another; a **new** message sent to the old thread after transfer must be sent in the continuation. Creation is recorded durably; uncertain failures do not cause blind duplicate retries. At most three continuations are created per chain per rolling 24 hours. Missing task state produces an actionable message instead of an empty agent.
 
@@ -107,9 +107,25 @@ python3 scripts/aggregate.py --output /path/to/admin/shared.json \
 
 `node scripts/aggregate.mjs` is equivalent. Schedule outside BB if needed. Only sanitized instance labels, counters and subscription windows are shared: no emails, sessions, paths, thread titles, prompts, credentials or chats. Other users' home directories need not be mounted into the administrator's container. These summaries are shown as **Connected BB instances**, separate from provider accounts. Thresholds are local, not centrally locked organizational policy.
 
+## Context scope, compaction and subscription capacity
+
+- **Context: per thread.** Warning and stop token values are checked separately for each conversation. The thread meter is relative to your configured stop threshold, not the model’s maximum context window.
+- **Subscription: entire provider account.** Includes other threads and devices. Five-hour, weekly and model-specific windows are checked independently against the configured percentages, never added together. Usage APIs report percentages/reset times, not a guaranteed token allowance for each window; the UI says when token capacity is unpublished. See [Claude usage vs length](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) and [Codex plan usage](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan).
+- **Local 24-hour budget: all threads of a provider on this BB instance.** Independent of subscription quota. Session call thresholds apply to an individual provider session.
+
+Choose one action at **100% of the context stop threshold**: stop, compact this thread, or continue in a fresh thread. Default: stop. Existing settings are preserved. Manual **Compact context** is available in the thread header. Compaction uses BB’s native provider operation, consumes usage and does not refund subscription quota. It stops the active run before summarizing. Pending input remains queued in BB; the plugin avoids sending a duplicate continuation when input is queued. Failed automatic compaction requires manual retry, preventing paid retry loops. Paused Codex Goals stay paused; an interrupted active Goal resumes through `/goal resume`, preserving its budget. Other subscription and local caps still apply. Auto-compaction and fresh-thread continuation are mutually exclusive.
+
+### OpenCode
+
+OpenCode usage is collected automatically from its local SQLite database using read-only, bounded metadata queries. Defaults: `OPENCODE_DB`, otherwise `$XDG_DATA_HOME/opencode/opencode.db` or `~/.local/share/opencode/opencode.db`. An optional absolute-path override is in Advanced settings. Supported layouts: v2 `session_message` / `session_v2` and legacy SQLite `message` / `session`. Requires runtime SQLite support (Node 22+ `node:sqlite` or Bun); unsupported layouts/runtimes show partial coverage instead of zero usage. [OpenCode data paths](https://opencode.ai/docs/troubleshooting/).
+
+Model/provider names, token counters and session metadata are imported; prompts, message parts, credential tables and blobs are not selected. V2 output includes separate reasoning once. Native child sessions roll up to their root; BB-mapped child sessions stay separate. Routed model IDs remain visible in statistics. OpenCode Go subscription windows are shown only when supplied by BB’s provider usage API; other routed providers’ quotas are not guessed. **Apply stops to OpenCode** defaults to off, with statistics enabled. Legacy installations that only store JSON files need migration to SQLite before this collector can read them.
+
 ## Storage and removal
 
 The BB-managed SQLite database stores counters, cursors, session/thread IDs and titles, model IDs, project paths and timestamps. It does not store prompt bodies, tool output or credentials. No plugin analytics are sent.
+
+The ledger is normally `<BB data directory>/plugins/token-limiter/data.db` (plus SQLite WAL/SHM). Settings use BB-managed plugin storage; runtime paths are listed in Help. Each isolated BB has its own ledger. Use a SQLite online backup or stop BB before copying the database and its WAL; do not copy only a live main file. No automatic retention purge is currently configured.
 
 Runtime policy, hook and export files live under `~/.local/share/bb-token-limiter/` with restrictive permissions where supported. The plugin preserves unrelated Claude settings/hooks and saves a first backup before merging its hook entries. It does not edit project prompts or instructions.
 

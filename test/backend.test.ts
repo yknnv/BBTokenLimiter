@@ -592,3 +592,88 @@ test("a delayed stop keeps the continuation request until the source is idle", a
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("automatic compaction queues the original dispatch, deduplicates and cannot bypass subscription stops", async () => {
+  const home = await mkdtemp(join(tmpdir(), "limiter-compact-"));
+  let percent = 0;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "token-limiter",
+    settings: { autoCompact: true },
+    sdk: {
+      threads: {
+        listRunning: async () => [],
+        get: async ({ threadId }: any) =>
+          makeThreadResponse({
+            id: threadId,
+            providerId: "claude-code",
+            status: "idle",
+          }),
+        context: async () => ({ usage: { usedTokens: 150000 } }),
+      },
+      plugins: {
+        experimental_discoverRpc: async () => [{ pluginId: "claude-code" }],
+        callRpc: async (a: any) =>
+          a.method.endsWith("listResources")
+            ? {
+                resources: [
+                  {
+                    id: "only",
+                    providerId: "claude-code",
+                    label: "test",
+                    scope: { kind: "host" },
+                  },
+                ],
+              }
+            : a.method.endsWith("getResource")
+              ? {
+                  observedAt: Date.now(),
+                  usage: {
+                    status: "ok",
+                    windows: [
+                      {
+                        id: "five",
+                        kind: "five-hour",
+                        label: "5-hour",
+                        usedPercent: percent,
+                        resetsAt: null,
+                      },
+                    ],
+                  },
+                }
+              : { ok: true, channels: [] },
+      },
+    },
+  });
+  try {
+    await createPlugin(bb, { home, skipHookInstall: true });
+    await harness.behavior.callRpc("refresh", null);
+    const hook = harness.registrations.hooks["message.dispatch"];
+    const ctx = makeMessageDispatchHookContext({
+      thread: { id: "thr_compact", providerId: "claude-code" },
+      requestedExecution: { providerId: "claude-code" },
+    });
+    assert.equal((await hook(ctx)).action, "wait");
+    assert.equal((await hook(ctx)).action, "wait");
+    assert.equal(
+      (
+        await harness.behavior.callRpc("threadProgress", {
+          threadId: "thr_compact",
+        })
+      ).compaction.status,
+      "queued",
+    );
+    percent = 100;
+    await harness.behavior.callRpc("refresh", null);
+    const blocked = await hook(
+      makeMessageDispatchHookContext({
+        thread: { id: "thr_other", providerId: "claude-code" },
+        requestedExecution: { providerId: "claude-code" },
+      }),
+    );
+    assert.equal(blocked.action, "reject");
+    assert.match(blocked.message, /subscription|подписк/i);
+  } finally {
+    await harness.lifecycle.dispose();
+    await rm(home, { recursive: true, force: true });
+  }
+});

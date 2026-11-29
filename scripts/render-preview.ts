@@ -30,7 +30,7 @@ const data: any = {
   },
   active: [],
   history: Array.from({ length: 7 }, (_, i) =>
-    ["claude-code", "codex"].map((provider, j) => ({
+    ["claude-code", "codex", "acp-opencode"].map((provider, j) => ({
       provider,
       hour: Math.floor(Date.now() / 86400000) * 86400000 - (6 - i) * 86400000,
       input: 150000 + ((i * 37171 + j * 18529) % 320000),
@@ -114,6 +114,7 @@ try {
           enabled: true,
           enforce: true,
           continuation: null,
+          compactSupported: true,
           limits: [
             {
               id: "context",

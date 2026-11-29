@@ -127,7 +127,7 @@ export class ThreadMeter {
       coalesce(sum(CASE WHEN c.timestamp>=? THEN c.output ELSE 0 END),0) dayOutput,
       max(c.timestamp) lastAt,group_concat(DISTINCT c.model) models
       FROM thread_index t LEFT JOIN session_threads s ON s.thread=t.id LEFT JOIN calls c ON c.session=s.session AND (${scope.where})
-      GROUP BY t.id HAVING count(c.id)>0 OR (${scope.scoped ? "0" : "1"} AND t.provider IN ('claude-code','codex'))
+      GROUP BY t.id HAVING count(c.id)>0 OR (${scope.scoped ? "0" : "1"} AND t.provider IN ('claude-code','codex','acp-opencode'))
       ORDER BY dayTotal DESC,total DESC LIMIT 200`,
       )
       .all(since, since, since, ...scope.args);

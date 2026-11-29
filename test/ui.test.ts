@@ -116,7 +116,7 @@ test("dashboard renders real quota and edits validated user thresholds through R
       target: { value: "en" },
     });
     await slot.findByText("Save settings");
-    assert.ok(slot.getByText("Subscription usage"));
+    assert.ok(slot.getByText("Subscription usage · whole account"));
     fireEvent.click(slot.getByRole("button", { name: "Help", exact: true }));
     await slot.findByText("How do I get started?");
     assert.ok(slot.getByText(/What were/));
@@ -143,6 +143,7 @@ test("dashboard renders real quota and edits validated user thresholds through R
             language: "en",
             enabled: true,
             enforce: true,
+            compactSupported: true,
             limits: [
               {
                 id: "context",
@@ -157,11 +158,13 @@ test("dashboard renders real quota and edits validated user thresholds through R
             continuation: null,
           }),
           continueThread: () => ({ threadId: "thr_new" }),
+          compact: () => ({ ok: true }),
         },
       },
     );
     try {
       await progress.findByText(/Context: 100.3%/);
+      assert.ok(progress.getByRole("button", { name: "Compact context" }));
       await act(async () => {
         fireEvent.click(
           progress.getByRole("button", { name: "Continue in a new thread" }),

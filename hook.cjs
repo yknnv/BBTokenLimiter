@@ -107,7 +107,7 @@ if (require.main === module) {
       const { __contextLimit, ...reply } = result;
       if (
         __contextLimit &&
-        policy.autoContinue &&
+        (policy.autoContinue || policy.autoCompact) &&
         typeof input.session_id === "string" &&
         /^[a-zA-Z0-9_-]{1,128}$/.test(input.session_id)
       ) {

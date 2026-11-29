@@ -1,11 +1,11 @@
 import * as React from "react";
 import { experimental_ProviderIcon } from "@get-bb/plugin-sdk/app";
+import { providerTitle } from "./providers";
 import type { Account } from "./accounts";
 export type Lang = "en" | "ru";
 export const text = (lang: Lang, en: string, ru: string) =>
   lang === "ru" ? ru : en;
-export const providerName = (p: string) =>
-  p === "codex" ? "Codex" : "Claude Code";
+export const providerName = providerTitle;
 export function windowLabel(w: Account["windows"][number], lang: Lang) {
   const base =
     w.kind === "five-hour"
@@ -161,6 +161,12 @@ export function AccountWidget({
               >
                 <span style={{ width: Math.min(100, w.usedPercent) + "%" }} />
               </div>
+              <small>
+                {t(
+                  "Whole account · token allowance not published by the usage API",
+                  "Весь аккаунт · API расхода не сообщает лимит в токенах",
+                )}
+              </small>
               <small>
                 {w.resetsAt
                   ? t("Resets ", "Сброс ") +

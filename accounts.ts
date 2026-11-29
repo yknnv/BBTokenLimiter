@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { isSupported, canonicalProvider } from "./providers";
 import { z } from "zod";
 export type Account = {
   id: string;
@@ -75,7 +76,7 @@ export class Accounts {
             outputSchema: inventory,
           });
           for (const r of list.resources.filter((x) =>
-            ["claude-code", "codex"].includes(x.providerId),
+            isSupported(x.providerId),
           )) {
             const id = source.pluginId + ":" + r.id;
             try {
@@ -87,7 +88,7 @@ export class Accounts {
               });
               result.push({
                 id,
-                provider: r.providerId,
+                provider: canonicalProvider(r.providerId),
                 label: r.label,
                 email: read.usage.accountEmail || null,
                 plan: read.usage.planLabel || null,
@@ -98,7 +99,7 @@ export class Accounts {
             } catch {
               result.push({
                 id,
-                provider: r.providerId,
+                provider: canonicalProvider(r.providerId),
                 label: r.label,
                 email: null,
                 plan: null,

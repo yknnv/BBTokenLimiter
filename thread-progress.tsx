@@ -52,6 +52,18 @@ export function ThreadProgress({ threadId }: ExperimentalThreadHeaderRowProps) {
       setBusy(false);
     }
   };
+  const compact = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await rpc.call("compact", { threadId });
+      setData((v: any) => ({ ...v, isCompacting: true }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed");
+    } finally {
+      setBusy(false);
+    }
+  };
   const details = () =>
     navigate.toPluginPanel("token-limiter", { subPath: "threads/" + threadId });
   if (!data)
@@ -143,6 +155,31 @@ export function ThreadProgress({ threadId }: ExperimentalThreadHeaderRowProps) {
         >
           {t("Details →", "Детализация →")}
         </button>
+        {data.compactSupported && (
+          <button
+            disabled={busy || data.isCompacting}
+            onClick={compact}
+            title={t(
+              "Summarize this conversation using the provider. Consumes usage; does not restore subscription quota.",
+              "Создать резюме диалога средствами провайдера. Расходует лимит; не возвращает расход подписки.",
+            )}
+          >
+            {data.isCompacting
+              ? t("Compacting…", "Сжатие…")
+              : t("Compact context", "Сжать контекст")}
+          </button>
+        )}
+        {data.compaction?.error && (
+          <small role="status">
+            {lang !== "ru"
+              ? data.compaction.error
+              : data.compaction.error.includes("disabled")
+                ? "Автосжатие выключено. При необходимости нажмите «Сжать контекст»."
+                : data.compaction.error.includes("resume")
+                  ? "Контекст сжат. Продолжите работу вручную, когда позволят лимиты."
+                  : "Сжатие не подтверждено или прервано. Проверьте контекст; повторите кнопкой «Сжать контекст» либо создайте новый тред."}
+          </small>
+        )}
         {data.continuation?.target ? (
           <button onClick={() => navigate.toThread(data.continuation.target)}>
             {t("Open continuation", "Открыть продолжение")}

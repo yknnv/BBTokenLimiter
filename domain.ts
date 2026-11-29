@@ -8,6 +8,9 @@ export type Usage = {
 export const total = (u: Usage) => u.input + u.write + u.read + u.output;
 export type Policy = {
   language: "en" | "ru";
+  opencodeDbPath: string;
+  opencodeEnforce: boolean;
+  autoCompact: boolean;
   codexConfigDir: string;
   codexEnforce: boolean;
   claudeConfigDir: string;
@@ -26,6 +29,9 @@ export type Policy = {
 };
 export const defaults: Policy = {
   language: "en",
+  opencodeDbPath: "",
+  opencodeEnforce: false,
+  autoCompact: false,
   codexConfigDir: "",
   codexEnforce: false,
   claudeConfigDir: "",
@@ -119,6 +125,18 @@ export function usageRecord(r: any) {
   };
 }
 export function validatePolicy(p: Policy) {
+  if (p.autoCompact && p.autoContinue)
+    throw new Error(
+      p.language === "ru"
+        ? "Выберите одно действие: сжатие или новый тред"
+        : "Choose one context action: compact or a new thread",
+    );
+  if (
+    p.opencodeDbPath &&
+    !p.opencodeDbPath.startsWith("/") &&
+    !/^[A-Za-z]:[\\/]/.test(p.opencodeDbPath)
+  )
+    throw new Error("OpenCode database path must be absolute");
   for (const [k, v] of Object.entries(p))
     if (
       typeof v === "number" &&

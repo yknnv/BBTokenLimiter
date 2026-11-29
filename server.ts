@@ -18,6 +18,15 @@ import { callScope, emptyFilter, type DetailFilter } from "./detail-scope";
 import { limitProgress } from "./progress";
 import { Continuations, continuationFailure } from "./continuation";
 import { Accounts } from "./accounts";
+import {
+  canonicalProvider,
+  isSupported,
+  providerIds,
+  enforcementFor,
+  supportsCompaction,
+} from "./providers";
+import { OpenCodeCollector } from "./opencode-collector";
+import { Compactions } from "./compactions";
 import { CodexCollector } from "./codex-collector";
 import { Collector } from "./collector";
 import { ThreadMeter } from "./thread-meter";
@@ -35,6 +44,9 @@ const number = z.number().int().min(0).max(1e12);
 const policySchema = z
   .object({
     language: z.enum(["en", "ru"]),
+    opencodeDbPath: z.string().max(4096),
+    opencodeEnforce: z.boolean(),
+    autoCompact: z.boolean(),
     codexConfigDir: z.string().max(4096),
     codexEnforce: z.boolean(),
     claudeConfigDir: z.string().max(4096),
@@ -66,7 +78,7 @@ const filterSchema = z
       .regex(/^(thr_[a-z0-9]+|unmapped)$/)
       .nullable(),
     accountId: z.string().max(300).nullable(),
-    provider: z.enum(["claude-code", "codex"]).nullable(),
+    provider: z.enum(["claude-code", "codex", "acp-opencode"]).nullable(),
     includeUnattributed: z.boolean(),
   })
   .strict();
@@ -114,6 +126,25 @@ export async function createPlugin(
     experimental_schema: number,
   });
   const settings = bb.settings.define({
+    opencodeDbPath: {
+      type: "string",
+      label: "Advanced: OpenCode database override",
+      description:
+        "Empty: OPENCODE_DB or XDG_DATA_HOME/opencode/opencode.db. Read-only metadata queries.",
+      default: "",
+    },
+    opencodeEnforce: {
+      type: "boolean",
+      label: "Apply stop thresholds to OpenCode",
+      default: false,
+    },
+    autoCompact: {
+      type: "boolean",
+      label: "Automatically compact at the thread context stop threshold",
+      description:
+        "Mutually exclusive with autoContinue; uses the provider and may consume allowance.",
+      default: false,
+    },
     autoContinue: {
       type: "boolean",
       label: "Automatically continue in a fresh thread at context limit",
@@ -210,6 +241,8 @@ export async function createPlugin(
     "CREATE INDEX calls_provider_time ON calls(provider,timestamp)",
     "ALTER TABLE calls ADD COLUMN account_id TEXT",
     "CREATE TABLE continuations(source TEXT PRIMARY KEY,target TEXT,root TEXT NOT NULL,created_at INTEGER NOT NULL,error TEXT)",
+    "CREATE TABLE opencode_cursors(path TEXT PRIMARY KEY,inode INTEGER NOT NULL,updated INTEGER NOT NULL,id TEXT NOT NULL,swept INTEGER NOT NULL)",
+    "CREATE TABLE compactions(thread TEXT PRIMARY KEY,status TEXT NOT NULL,manual INTEGER NOT NULL,resume INTEGER NOT NULL,requested_at INTEGER NOT NULL,completed_at INTEGER,before_tokens INTEGER,after_tokens INTEGER,error TEXT)",
   ]);
   const instanceId =
     (await bb.storage.kv.get<string>("instance-id")) || randomUUID();
@@ -226,6 +259,20 @@ export async function createPlugin(
     p.codexConfigDir || process.env.CODEX_HOME || join(home, ".codex");
   let codexCollector = new CodexCollector(db, codexDir());
   let codexScan = { pending: true, failed: 0, files: 0 };
+  const opencodePath = () =>
+    p.opencodeDbPath ||
+    process.env.OPENCODE_DB ||
+    join(
+      process.env.XDG_DATA_HOME || join(home, ".local/share"),
+      "opencode/opencode.db",
+    );
+  let opencodeCollector = new OpenCodeCollector(db, opencodePath());
+  let opencodeScan = {
+    pending: false,
+    failed: 0,
+    files: 0,
+    status: "not_installed",
+  };
   let policyError: string | null = null;
   const validate = () => {
     try {
@@ -264,6 +311,11 @@ export async function createPlugin(
   >();
   let settingsTask = Promise.resolve();
   const compacting = new Set<string>();
+  const compactions = new Compactions(db, bb.sdk.threads, compacting, {
+    guard: guardNonContext,
+    limit: () => p.contextStop,
+    autoEnabled: () => p.enabled && p.enforce && p.autoCompact && !policyError,
+  });
   const active = new Map<
     string,
     {
@@ -345,6 +397,7 @@ export async function createPlugin(
     }
   }
   async function threadDecision(id: string, provider = "claude-code") {
+    provider = canonicalProvider(provider);
     const state = await bb.sdk.threads.context({ threadId: id });
     const session = state.usage?.snapshot?.providerSessionId || null;
     let context = state.usage?.usedTokens ?? null;
@@ -380,6 +433,7 @@ export async function createPlugin(
     };
   }
   function providerQuota(provider: string): Quota {
+    provider = canonicalProvider(provider);
     if (provider === "claude-code") return quota;
     const matches = accounts.value.filter((a) => a.provider === provider);
     // Without a thread-to-account routing identity, never stop an account using another account's quota.
@@ -395,6 +449,34 @@ export async function createPlugin(
         resetsAt: w.resetsAt,
       })),
     };
+  }
+  async function guardNonContext(id: string) {
+    if (policyError) throw new Error(policyError);
+    const t = await bb.sdk.threads.get({ threadId: id });
+    const provider = canonicalProvider(t.providerId);
+    const info = await threadDecision(id, provider);
+    const calls = info.session
+      ? aggregate("WHERE session=?", [info.session]).calls
+      : 0;
+    const other = decide(
+      { ...p, contextWarn: 0, contextStop: 0 },
+      null,
+      total(
+        aggregate("WHERE timestamp>=? AND provider=?", [
+          Date.now() - 86400000,
+          provider,
+        ]),
+      ),
+      calls,
+      providerQuota(provider),
+    );
+    if (other.level === "stop")
+      throw new Error(
+        (p.language === "ru"
+          ? "Сжатие не снимает лимиты подписки или бюджета: "
+          : "Compaction cannot bypass subscription or budget limits: ") +
+          other.reasons.join("; "),
+      );
   }
   async function continueAtContext(
     id: string,
@@ -498,6 +580,7 @@ export async function createPlugin(
       enabled: p.enabled && !policyError && !disposed,
       enforce: p.enforce,
       autoContinue: p.autoContinue,
+      autoCompact: p.autoCompact,
       contextStop: p.contextStop,
       sessionCallsStop: p.sessionCallsStop,
       sessionCalls,
@@ -591,7 +674,7 @@ export async function createPlugin(
         }
         if (
           req.manual !== true &&
-          (!p.autoContinue || !p.enabled || !p.enforce)
+          (!(p.autoContinue || p.autoCompact) || !p.enabled || !p.enforce)
         )
           continue;
         const link = req.thread
@@ -603,6 +686,11 @@ export async function createPlugin(
         const t = await bb.sdk.threads.get({ threadId: link.thread });
         if (["active", "starting", "stopping"].includes(t.status)) continue;
         try {
+          if (req.manual !== true && p.autoCompact) {
+            await compactions.enqueue(link.thread, false, true);
+            await unlink(path);
+            continue;
+          }
           const pending = pendingContinuationInput.get(link.thread);
           await continueAtContext(
             link.thread,
@@ -633,6 +721,7 @@ export async function createPlugin(
     running = (async () => {
       scanState = await collector.scan(signal);
       codexScan = await codexCollector.scan(signal);
+      opencodeScan = await opencodeCollector.scan(signal);
       await accounts.refresh();
       lastScan = Date.now();
       if (quotaCache!.source !== quotaSource())
@@ -685,24 +774,27 @@ export async function createPlugin(
         quota,
       );
       await notify("account", global.level, global.reasons);
-      const codexGlobal = decide(
-        p,
-        null,
-        total(
-          aggregate("WHERE timestamp>=? AND provider='codex'", [
-            Date.now() - 86400000,
-          ]),
-        ),
-        0,
-        providerQuota("codex"),
-      );
-      await notify(
-        "account:codex",
-        !p.codexEnforce && codexGlobal.level === "stop"
-          ? "warn"
-          : codexGlobal.level,
-        codexGlobal.reasons,
-      );
+      for (const provider of ["codex", "acp-opencode"]) {
+        const global = decide(
+          p,
+          null,
+          total(
+            aggregate("WHERE timestamp>=? AND provider=?", [
+              Date.now() - 86400000,
+              provider,
+            ]),
+          ),
+          0,
+          providerQuota(provider),
+        );
+        await notify(
+          "account:" + provider,
+          !enforcementFor(p, provider) && global.level === "stop"
+            ? "warn"
+            : global.level,
+          global.reasons,
+        );
+      }
       const list = await bb.sdk.threads.listRunning();
       for (const id of pendingStops.keys())
         if (!list.some((x) => x.id === id)) list.push({ id, hostId: null });
@@ -726,15 +818,12 @@ export async function createPlugin(
               );
             continue;
           }
-          if (t.providerId !== "claude-code" && t.providerId !== "codex")
-            continue;
+          if (!isSupported(t.providerId) || compacting.has(item.id)) continue;
           const info = await threadDecision(item.id, t.providerId);
           active.set(item.id, { title: t.title || item.id, ...info });
           await notify(
             item.id,
-            t.providerId === "codex" &&
-              !p.codexEnforce &&
-              info.decision.level === "stop"
+            !enforcementFor(p, t.providerId) && info.decision.level === "stop"
               ? "warn"
               : info.decision.level,
             info.decision.reasons,
@@ -742,11 +831,28 @@ export async function createPlugin(
           );
           if (
             p.enabled &&
-            p.enforce &&
-            (t.providerId !== "codex" || p.codexEnforce) &&
+            enforcementFor(p, t.providerId) &&
             !policyError &&
             info.decision.level === "stop"
           ) {
+            if (
+              p.autoCompact &&
+              p.contextStop > 0 &&
+              info.context !== null &&
+              info.context >= p.contextStop
+            ) {
+              try {
+                await compactions.enqueue(item.id, false, true);
+                continue;
+              } catch (e) {
+                await notify(
+                  "compact-failed:" + item.id,
+                  "warn",
+                  [(e as Error).message],
+                  item.id,
+                );
+              }
+            }
             await bb.sdk.threads.stop({ threadId: item.id });
             const after = await bb.sdk.threads.get({ threadId: item.id });
             const confirmed = !["active", "starting", "stopping"].includes(
@@ -791,15 +897,25 @@ export async function createPlugin(
     return running;
   }
   bb.experimental_hooks.on("message.dispatch", async (ctx) => {
-    if (!p.enabled || !p.enforce) return { action: "proceed" };
     const provider = ctx.requestedExecution.providerId || ctx.thread.providerId;
-    if (provider !== "claude-code" && provider !== "codex")
-      return { action: "proceed" };
-    if (provider === "codex" && !p.codexEnforce) return { action: "proceed" };
+    if (!isSupported(provider)) return { action: "proceed" };
     if (
       compacting.has(ctx.thread.id) ||
-      /^\/compact(?:\s|$)/.test(ctx.input.text.trim())
+      ["queued", "running"].includes(
+        compactions.status(ctx.thread.id)?.status || "",
+      )
     )
+      return {
+        action: "wait",
+        reason:
+          p.language === "ru"
+            ? "Идёт сжатие контекста; сообщение сохранено в очереди"
+            : "Context compaction is running; input is queued",
+        sendAt: Date.now() + 5000,
+      };
+    if (!p.enabled || !enforcementFor(p, provider))
+      return { action: "proceed" };
+    if (/^\/compact(?:\s|$)/.test(ctx.input.text.trim()))
       return { action: "proceed" };
     if (policyError)
       return {
@@ -811,6 +927,30 @@ export async function createPlugin(
       };
     const info = await threadDecision(ctx.thread.id, provider);
     if (info.decision.level === "stop") {
+      if (
+        p.autoCompact &&
+        p.contextStop > 0 &&
+        info.context !== null &&
+        info.context >= p.contextStop
+      ) {
+        try {
+          await compactions.enqueue(ctx.thread.id, false, true);
+          return {
+            action: "wait",
+            reason:
+              p.language === "ru"
+                ? "Достигнут порог контекста. Автосжатие поставлено в очередь; сообщение отправится после него"
+                : "Context threshold reached. Compaction queued; your input will be retried after it",
+            sendAt: Date.now() + 5000,
+          };
+        } catch (e) {
+          return {
+            action: "reject",
+            message: "Token Limiter: " + (e as Error).message,
+          };
+        }
+      }
+
       if (
         p.autoContinue &&
         p.contextStop > 0 &&
@@ -864,11 +1004,18 @@ export async function createPlugin(
   settings.onChange((next) => {
     const old = configDir();
     const oldCodex = codexDir();
-    p = { ...next, language: next.language === "ru" ? "ru" : "en" };
+    const oldOpenCode = opencodePath();
+    p = {
+      ...defaults,
+      ...next,
+      language: next.language === "ru" ? "ru" : "en",
+    };
     validate();
     settingsTask = settingsTask
       .then(async () => {
         if (disposed) return;
+        if (oldOpenCode !== opencodePath())
+          opencodeCollector = new OpenCodeCollector(db, opencodePath());
         if (oldCodex !== codexDir())
           codexCollector = new CodexCollector(db, codexDir());
         if (configDir() !== old) {
@@ -972,6 +1119,12 @@ export async function createPlugin(
       quota,
       accounts: accounts.value,
       codexScan,
+      opencodeScan,
+      storage: {
+        databasePath: db.name,
+        runtimeDirectory: stateDirectory,
+        opencodeDatabase: opencodePath(),
+      },
       providers: db
         .prepare(
           `SELECT provider,count(*) calls,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls c WHERE timestamp>=? AND (${scope.where}) GROUP BY provider`,
@@ -1039,7 +1192,7 @@ export async function createPlugin(
     }),
     threadProgress: async ({ threadId }) => {
       const t = await bb.sdk.threads.get({ threadId });
-      if (!["claude-code", "codex"].includes(t.providerId)) return null;
+      if (!isSupported(t.providerId)) return null;
       const info = await threadDecision(threadId, t.providerId);
       const calls = info.session
         ? aggregate("WHERE session=?", [info.session]).calls
@@ -1055,7 +1208,14 @@ export async function createPlugin(
         provider: t.providerId,
         language: p.language,
         enabled: p.enabled,
-        enforce: p.enforce && (t.providerId !== "codex" || p.codexEnforce),
+        enforce: enforcementFor(p, t.providerId),
+        compactSupported: supportsCompaction(t.providerId),
+        isCompacting:
+          compacting.has(threadId) ||
+          ["queued", "running"].includes(
+            compactions.status(threadId)?.status || "",
+          ),
+        compaction: compactions.status(threadId) || null,
         continuation: continuations.status(threadId) || null,
         limits: limitProgress(
           p,
@@ -1083,14 +1243,11 @@ export async function createPlugin(
     },
     compact: async ({ threadId }) => {
       const t = await bb.sdk.threads.get({ threadId });
-      if (t.providerId !== "claude-code")
-        throw new Error("Выберите тред Claude");
-      compacting.add(threadId);
-      try {
-        await bb.sdk.threads.compact({ threadId });
-      } finally {
-        compacting.delete(threadId);
-      }
+      await compactions.enqueue(
+        threadId,
+        true,
+        ["active", "starting"].includes(t.status),
+      );
       return { ok: true };
     },
   });
@@ -1112,6 +1269,23 @@ export async function createPlugin(
     async run(argv) {
       if (argv.includes("refresh")) await refresh();
       return { exitCode: 0, stdout: JSON.stringify(await dashboard()) };
+    },
+  });
+  bb.background.service("context-compaction", {
+    async start(signal) {
+      while (!signal.aborted) {
+        try {
+          await compactions.step(signal);
+        } catch {
+          if (signal.aborted) break;
+          bb.log.warn("Context compaction worker paused");
+        }
+        try {
+          await sleep(2000, undefined, { signal });
+        } catch {
+          break;
+        }
+      }
     },
   });
   bb.background.service("thread-index", {
