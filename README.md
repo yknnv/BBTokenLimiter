@@ -9,12 +9,12 @@ Connect a provider in BB and open Token Limiter. Accounts appear automatically: 
 ## Features
 
 - Real provider subscription windows, percentages and reset times. Unknown or stale usage is never presented as zero.
-- Claude and Codex account widgets in the overview and sidebar footer disclosures; BB renders the footer launchers as icons.
+- Claude and Codex account widgets plus a persistent compact footer: highest fresh subscription percentage, additional accounts and refresh. Clicking the gauge opens the account cards.
 - English / Russian interface, field help, responsive settings and recommended defaults.
 - Seven-day token charts, per-thread and per-session statistics, provider filters, event journal and BB notifications.
 - Separate input, cache write, cache read and output counters. Output already includes reported thinking/reasoning; it is not added twice.
 - Configurable context, subscription, rolling 24-hour token and per-session call thresholds.
-- A **Preview** page with synthetic Claude/Codex widgets, including exhausted, unavailable and stale states. Its compact percentage indicator and disabled reset button are design previews, not live account capabilities.
+- A **Preview** page with synthetic Claude/Codex widgets, including exhausted, unavailable and stale states. The disabled reset button is a design preview, not a live account capability.
 
 The plugin is independent of the **Agent usage** display plugin. Account inventory and subscription observations come from the providers' public `provider-usage.v1` RPCs. Removing Agent usage does not remove those provider APIs.
 
@@ -29,7 +29,9 @@ bb plugin install git:https://github.com/yknnv/BBTokenLimiter.git
 1. Sign in to Claude Code and/or Codex in **BB → Providers**.
 2. Open **Token Limiter → Overview**. Initial history import is incremental.
 3. Open **Settings** to choose English or Russian and review the defaults.
-4. Use the footer gauge or provider buttons to open account cards without leaving a thread.
+4. Use the footer gauge or provider buttons to open account cards without leaving a thread. The gauge displays the highest current window across accounts, not a sum. `+N` counts the remaining accounts; `—` means no fresh reading. If BB has moved the control into its overflow menu, open **More footer actions → Customize** and pin **Token Limiter usage**.
+
+The compact readout decorates only Token Limiter’s own managed footer control through a cleanup-safe content script. Disabling the plugin removes the decoration. If a future BB shell changes that control’s markup, the native disclosure remains usable as an icon. A small footer-only RPC avoids fetching thread history for the readout.
 
 Your existing BB provider sessions and directories are used automatically. A custom path can be set under **Advanced**. Nothing in Advanced is required for a normal installation.
 

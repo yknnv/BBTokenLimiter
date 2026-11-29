@@ -12,19 +12,25 @@ import {
 } from "./widgets";
 import type { Account } from "./accounts";
 import { styles } from "./styles";
-function useDashboard() {
+import {
+  footerLabel,
+  publishFooter,
+  resetFooter,
+  mountFooterIndicator,
+} from "./footer-indicator";
+function useDashboard(compact = false) {
   const rpc = useRpc<typeof rpcContract>();
   const [data, setData] = useState<any>(null),
     [error, setError] = useState(false),
     [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try {
-      setData(await rpc.call("dashboard"));
+      setData(await rpc.call(compact ? "footer" : "dashboard"));
       setError(false);
     } catch {
       setError(true);
     }
-  }, [rpc]);
+  }, [rpc, compact]);
   useEffect(() => {
     void load();
     const id = setInterval(() => void load(), 10000);
@@ -217,15 +223,15 @@ export function WidgetPreview({ lang }: { lang: Lang }) {
           <div>
             <div className="tl-compact-preview">
               <span>▥</span>
-              <span>57%</span>
+              <span>100%</span>
               <span>+1</span>
               <span>↻</span>
             </div>
           </div>
           <p className="muted">
             {t(
-              "The footer button opens these account cards. The compact percentage is a design preview; BB currently renders registered footer controls as icons.",
-              "Кнопка внизу открывает карточки аккаунтов. Компактный процент — пример дизайна: текущий API BB выводит зарегистрированные кнопки как иконки.",
+              "The persistent footer shows the highest fresh subscription percentage. +N counts the other accounts. Click to open cards; refresh updates the provider cache.",
+              "Постоянный индикатор показывает наибольший свежий процент подписки. +N — остальные аккаунты. Нажатие открывает карточки, обновление запрашивает кэш провайдера.",
             )}
           </p>
           <h2>{t("Unavailable measurement", "Недоступное измерение")}</h2>
@@ -253,6 +259,24 @@ export function WidgetPreview({ lang }: { lang: Lang }) {
     </div>
   );
 }
+function FooterIndicator() {
+  useEffect(() => () => resetFooter(), []);
+  const { data, busy, error, refresh } = useDashboard(true);
+  useEffect(() => {
+    publishFooter(
+      {
+        accounts: accountsOf(data),
+        language: data?.policy?.language || "en",
+        busy,
+        error,
+      },
+      () => {
+        void refresh();
+      },
+    );
+  });
+  return null;
+}
 function Footer({
   dismiss,
   provider,
@@ -260,7 +284,7 @@ function Footer({
   dismiss: () => void;
   provider?: string;
 }) {
-  const { data, error, busy, refresh } = useDashboard();
+  const { data, error, busy, refresh } = useDashboard(true);
   const lang: Lang = data?.policy?.language || "en";
   const accounts = accountsOf(data).filter(
     (a) => !provider || a.provider === provider,
@@ -1177,6 +1201,14 @@ function help(lang: Lang) {
   ];
 }
 export default definePluginApp((app) => {
+  app.contentScripts.register({
+    id: "compact-footer",
+    mount: ({ signal }) => mountFooterIndicator(signal),
+  });
+  app.slots.experimental_appOverlay({
+    id: "footer-reading",
+    component: FooterIndicator,
+  });
   app.slots.navPanel({
     id: "usage",
     title: "Token Limiter",
@@ -1187,7 +1219,7 @@ export default definePluginApp((app) => {
   app.experimental_sidebarFooter.register({
     kind: "disclosure",
     id: "usage",
-    label: "Token Limiter usage",
+    label: footerLabel,
     icon: "Gauge",
     component: Footer,
   });

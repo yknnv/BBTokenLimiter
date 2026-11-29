@@ -49,6 +49,7 @@ const policySchema = z
   });
 export const rpcContract = defineRpcContract({
   dashboard: { input: z.null(), output: z.any() },
+  footer: { input: z.null(), output: z.any() },
   configure: { input: policySchema, output: policySchema },
   refresh: { input: z.null(), output: z.object({ ok: z.boolean() }) },
   compact: {
@@ -746,6 +747,11 @@ export async function createPlugin(
   };
   bb.rpc.register(rpcContract, {
     dashboard: () => dashboard(),
+    footer: () => ({
+      policy: { language: p.language },
+      accounts: accounts.value,
+      quota,
+    }),
     configure: async (next) => {
       await settings.experimental_set(validatePolicy(next));
       return p;
