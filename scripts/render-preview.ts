@@ -20,7 +20,20 @@ const { fireEvent, act } = await import("@testing-library/react");
 const app = await loadPluginApp(() => import("../app"));
 const data: any = {
   policy: { ...defaults, language: "ru" },
-  accounts: demoAccounts(),
+  accounts: [
+    {
+      id: "opencode-demo",
+      provider: "acp-opencode",
+      label: "opencode",
+      email: null,
+      plan: null,
+      status: "unauthenticated",
+      observedAt: null,
+      windows: [],
+    },
+    ...demoAccounts(),
+  ],
+  scan: { failed: 2, pending: false },
   daily: {
     calls: 148,
     input: 624000,
@@ -42,7 +55,40 @@ const data: any = {
   shared: [],
   journal: [],
   sessions: [],
-  threadStats: { rows: [], unmapped: { calls: 0 }, pending: 0 },
+  threadStats: {
+    rows: [
+      {
+        id: "thr_demoa",
+        title: "Обновить страницу проекта",
+        provider: "claude-code",
+        calls: 52,
+        dayCalls: 12,
+        total: 2500000,
+        dayTotal: 230000,
+        output: 32000,
+        dayOutput: 12000,
+        context: 124000,
+        estimated: true,
+        models: "claude-example",
+      },
+      {
+        id: "thr_demob",
+        title: "Проверить выпуск",
+        provider: "codex",
+        calls: 20,
+        dayCalls: 7,
+        total: 1700000,
+        dayTotal: 170000,
+        output: 25000,
+        dayOutput: 9000,
+        context: 52000,
+        estimated: false,
+        models: "codex-example",
+      },
+    ],
+    unmapped: { calls: 0 },
+    pending: 0,
+  },
 };
 await mkdir(output, { recursive: true });
 const slot = renderSlot(
@@ -65,6 +111,7 @@ try {
   const views = [
     ["overview", "Обзор"],
     ["settings", "Настройки"],
+    ["threads", "Треды"],
     ["preview", "Предпросмотр"],
     ["help", "Справка"],
   ];
@@ -151,6 +198,22 @@ try {
     pages.push("thread.html");
   } finally {
     progress.lifecycle.unmount();
+  }
+  const footer = renderSlot(
+    app.experimentalSidebarFooterItems[0],
+    { dismiss: () => {} } as any,
+    { rpc: { footer: () => data, refresh: () => ({ ok: true }) } },
+  );
+  try {
+    await footer.findByRole("heading", { name: "OpenCode" });
+    const part = footer.container.innerHTML;
+    await writeFile(
+      join(output, "footer.html"),
+      `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:dark}body{margin:0;padding:12px;background:#191c20;--background:#111315;--card:#191c20;--foreground:#edf0f4;--muted-foreground:#9ca4b0;--border:#30353e}body>div{max-width:440px;margin:auto}</style>${part}</html>`,
+    );
+    pages.push("footer.html");
+  } finally {
+    footer.lifecycle.unmount();
   }
   console.log(JSON.stringify({ output, pages }));
 } finally {

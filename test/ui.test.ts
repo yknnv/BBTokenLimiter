@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
+import { demoAccounts } from "../widgets";
 import { defaults } from "../domain";
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "http://localhost",
@@ -94,6 +95,21 @@ test("dashboard renders real quota and edits validated user thresholds through R
     assert.ok(slot.getByText(/демонстрационные данные/));
     fireEvent.click(slot.getByRole("button", { name: "Треды", exact: true }));
     await slot.findAllByText("Thread usage fixture");
+    fireEvent.click(slot.getByRole("button", { name: "Токены", exact: true }));
+    assert.equal(
+      slot
+        .getByRole("columnheader", { name: /Токены/ })
+        .getAttribute("aria-sort"),
+      "ascending",
+    );
+    fireEvent.click(slot.getByRole("button", { name: "Токены", exact: true }));
+    assert.equal(
+      slot
+        .getByRole("columnheader", { name: /Токены/ })
+        .getAttribute("aria-sort"),
+      "descending",
+    );
+
     assert.equal(
       (slot.getByLabelText("Период статистики") as HTMLSelectElement).value,
       "day",
@@ -134,6 +150,62 @@ test("dashboard renders real quota and edits validated user thresholds through R
       (slot.getByLabelText("Filter by thread") as HTMLSelectElement).value,
       "thr_usage",
     );
+    let closed = 0,
+      refreshed = 0;
+    const footer = renderSlot(
+      app.experimentalSidebarFooterItems[0],
+      { dismiss: () => closed++ } as any,
+      {
+        rpc: {
+          footer: () => ({
+            policy: { language: "en" },
+            accounts: [
+              {
+                id: "go",
+                provider: "acp-opencode",
+                label: "OpenCode",
+                email: null,
+                plan: null,
+                status: "unauthenticated",
+                observedAt: null,
+                windows: [],
+              },
+              ...demoAccounts(),
+            ],
+          }),
+          refresh: () => {
+            refreshed++;
+            return { ok: true };
+          },
+        },
+      },
+    );
+    try {
+      await footer.findByRole("button", { name: "Close usage window" });
+      await footer.findByRole("heading", { name: "OpenCode" });
+      assert.equal(
+        footer.getAllByRole("button", { name: "Refresh usage" }).length,
+        1,
+      );
+      assert.equal(footer.getAllByRole("button", { name: /Close/ }).length, 1);
+      assert.deepEqual(
+        Array.from(footer.container.querySelectorAll(".tl-account")).map(
+          (el: any) => el.dataset.provider,
+        ),
+        ["claude-code", "codex", "acp-opencode"],
+      );
+      await act(async () => {
+        fireEvent.click(footer.getByRole("button", { name: "Refresh usage" }));
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      assert.equal(refreshed, 1);
+      fireEvent.click(
+        footer.getByRole("button", { name: "Close usage window" }),
+      );
+      assert.equal(closed, 1);
+    } finally {
+      footer.lifecycle.unmount();
+    }
     const progress = renderSlot(
       app.threadHeaderRows[0],
       { threadId: "thr_usage", projectId: "p", environment: null },

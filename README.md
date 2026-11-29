@@ -154,3 +154,7 @@ bb plugin install path:/absolute/path/to/BBTokenLimiter
 Fixture previews: `npx tsx scripts/render-preview.ts /absolute/output/directory`. Generated previews contain synthetic accounts, no private deployment data. They are static captures of real UI components, not connected dashboards.
 
 This is an independent community plugin, not an Anthropic, OpenAI or BB product. See [LICENSE](LICENSE).
+
+## Dashboard controls
+
+Provider cards are ordered Claude Code, Codex, then OpenCode. The sidebar usage window has one shared refresh and close control. Click any Threads column header to toggle sorting; numeric totals follow the selected period and unknown context stays last. The overview includes a real token composition bar and provider-colored charts. Partial-import details are collapsed at the bottom of the page.

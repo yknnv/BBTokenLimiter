@@ -87,6 +87,7 @@ export function AccountWidget({
   return (
     <section
       className="tl-card tl-account"
+      data-provider={a.provider}
       aria-label={
         providerName(a.provider) +
         " " +

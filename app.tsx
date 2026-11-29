@@ -19,6 +19,11 @@ import type { Account } from "./accounts";
 import { ThreadProgress } from "./thread-progress";
 import { emptyFilter, type DetailFilter } from "./detail-scope";
 import type { LimitProgress } from "./progress";
+import {
+  sortThreads,
+  type ThreadSort,
+  type ThreadSortKey,
+} from "./thread-sort";
 import { providerIds } from "./providers";
 import { styles } from "./styles";
 import {
@@ -66,7 +71,16 @@ function useDashboard(compact = false, filter?: DetailFilter) {
   return { rpc, data, error, busy, refresh, load };
 }
 function accountsOf(data: any): Account[] {
-  if (data?.accounts?.length) return data.accounts;
+  if (data?.accounts?.length)
+    return [...data.accounts].sort(
+      (a: Account, b: Account) =>
+        (providerIds.indexOf(a.provider as any) < 0
+          ? 99
+          : providerIds.indexOf(a.provider as any)) -
+        (providerIds.indexOf(b.provider as any) < 0
+          ? 99
+          : providerIds.indexOf(b.provider as any)),
+    );
   if (data?.quota?.windows?.length)
     return [
       {
@@ -129,6 +143,21 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
           "Расход токенов за последние 7 дней",
         )}
       >
+        <defs>
+          {["#a393f4", "#67c6a3", "#e5bd48"].map((c, i) => (
+            <linearGradient
+              id={"tl-bar-" + i}
+              key={c}
+              x1="0"
+              y1="0"
+              x2="0"
+              y2="1"
+            >
+              <stop offset="0%" stopColor={c} />
+              <stop offset="100%" stopColor={c} stopOpacity=".55" />
+            </linearGradient>
+          ))}
+        </defs>
         {[0, 0.5, 1].map((v) => (
           <g key={v}>
             <line
@@ -154,7 +183,7 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
           const x = 70 + i * 90;
           const heights = sums[i].map((v) => (v / max) * 125);
           return (
-            <g key={day}>
+            <g key={day} className="tl-chart-day">
               <title>
                 {new Date(day).toLocaleDateString(lang, { timeZone: "UTC" }) +
                   ": Claude " +
@@ -165,12 +194,20 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
                   nf.format(sums[i][2])}
               </title>
               <rect
+                x={x - 12}
+                y="20"
+                width="64"
+                height="140"
+                rx="8"
+                className="tl-chart-hover"
+              />
+              <rect
                 x={x}
                 y={155 - heights[0]}
                 width="40"
                 height={heights[0]}
                 rx="3"
-                fill="#a393f4"
+                fill="url(#tl-bar-0)"
               />
               <rect
                 x={x}
@@ -178,7 +215,7 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
                 width="40"
                 height={heights[1]}
                 rx="3"
-                fill="#67c6a3"
+                fill="url(#tl-bar-1)"
               />
               <rect
                 x={x}
@@ -186,7 +223,7 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
                 width="40"
                 height={heights[2]}
                 rx="3"
-                fill="#e5bd48"
+                fill="url(#tl-bar-2)"
               />
               <text
                 x={x + 20}
@@ -216,6 +253,84 @@ export function HistoryChart({ rows, lang }: { rows: any[]; lang: Lang }) {
     </div>
   );
 }
+function UsageBreakdown({ usage, lang }: { usage: any; lang: Lang }) {
+  const parts = [
+    {
+      id: "input",
+      label: text(lang, "New input", "Новый вход"),
+      value: usage.input,
+      color: "#aa97ff",
+    },
+    {
+      id: "write",
+      label: text(lang, "Cache write", "Запись кэша"),
+      value: usage.write,
+      color: "#6ab9ed",
+    },
+    {
+      id: "read",
+      label: text(lang, "Cache read", "Чтение кэша"),
+      value: usage.read,
+      color: "#e0b763",
+    },
+    {
+      id: "output",
+      label: text(lang, "Output", "Выход"),
+      value: usage.output,
+      color: "#67c6a3",
+    },
+  ];
+  const sum = total(usage);
+  return (
+    <section className="tl-card tl-breakdown">
+      <div className="tl-row">
+        <h2>{text(lang, "Token breakdown", "Структура расхода")}</h2>
+        <small>
+          {text(
+            lang,
+            "Last 24 hours · includes cache",
+            "Последние 24 часа · включая кэш",
+          )}
+        </small>
+      </div>
+      <div
+        className="tl-composition"
+        role="img"
+        aria-label={parts
+          .map(
+            (p) => p.label + ": " + new Intl.NumberFormat(lang).format(p.value),
+          )
+          .join("; ")}
+      >
+        {parts.map((p) => (
+          <span
+            key={p.id}
+            title={p.label + ": " + new Intl.NumberFormat(lang).format(p.value)}
+            style={{
+              width: (sum ? (p.value / sum) * 100 : 0) + "%",
+              background: p.color,
+            }}
+          />
+        ))}
+      </div>
+      <div className="tl-legend">
+        {parts.map((p) => (
+          <span key={p.id} style={{ "--series": p.color } as any}>
+            {p.label}{" "}
+            <strong>
+              {sum
+                ? new Intl.NumberFormat(lang, {
+                    maximumFractionDigits: 1,
+                  }).format((p.value / sum) * 100)
+                : "0"}
+              %
+            </strong>
+          </span>
+        ))}
+      </div>
+    </section>
+  );
+}
 export function WidgetPreview({ lang }: { lang: Lang }) {
   const t = (en: string, ru: string) => text(lang, en, ru);
   const accounts = demoAccounts();
@@ -231,14 +346,29 @@ export function WidgetPreview({ lang }: { lang: Lang }) {
         <section className="tl-stack">
           <h2>{t("Expanded sidebar widgets", "Раскрытые виджеты сайдбара")}</h2>
           <div className="tl-preview-shell">
+            <div className="tl-window-head tl-row">
+              <strong>{t("Subscription usage", "Расход подписки")}</strong>
+              <div className="tl-window-actions">
+                <button
+                  disabled
+                  aria-label={t("Refresh usage", "Обновить расход")}
+                >
+                  ↻
+                </button>
+                <button
+                  disabled
+                  aria-label={t("Close usage window", "Закрыть окно расхода")}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
             <div className="tl-stack">
               {accounts.map((a) => (
                 <AccountWidget
                   key={a.id}
                   account={a}
                   lang={lang}
-                  onRefresh={() => {}}
-                  onClose={() => {}}
                   demoResets={a.provider === "codex" ? 2 : undefined}
                 />
               ))}
@@ -321,38 +451,43 @@ function Footer({
     <div className="tl tl-footer">
       <style>{styles}</style>
       <div className="tl-stack">
-        <div className="tl-row" style={{ padding: "8px 12px" }}>
+        <div className="tl-row tl-window-head">
           <strong>{text(lang, "Subscription usage", "Расход подписки")}</strong>
-          <button
-            onClick={() => {
-              dismiss();
-              navigate.toPluginPanel("token-limiter");
-            }}
-          >
-            {text(lang, "Details →", "Детализация →")}
-          </button>
+          <div className="tl-window-actions">
+            <button
+              onClick={() => {
+                dismiss();
+                navigate.toPluginPanel("token-limiter");
+              }}
+            >
+              {text(lang, "Details →", "Детализация →")}
+            </button>
+            <button
+              aria-label={text(lang, "Refresh usage", "Обновить расход")}
+              title={text(lang, "Refresh usage", "Обновить расход")}
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              ↻
+            </button>
+            <button
+              aria-label={text(
+                lang,
+                "Close usage window",
+                "Закрыть окно расхода",
+              )}
+              title={text(lang, "Close usage window", "Закрыть окно расхода")}
+              onClick={dismiss}
+            >
+              ×
+            </button>
+          </div>
         </div>
         {accounts.map((a) => (
-          <AccountWidget
-            key={a.id}
-            account={a}
-            lang={lang}
-            onRefresh={() => void refresh()}
-            onClose={dismiss}
-            busy={busy}
-          />
+          <AccountWidget key={a.id} account={a} lang={lang} />
         ))}
         {!accounts.length && (
           <div className="tl-card">
-            <div className="tl-row">
-              <h2>Token Limiter</h2>
-              <button
-                onClick={dismiss}
-                aria-label={text(lang, "Close", "Закрыть")}
-              >
-                ×
-              </button>
-            </div>
             <p className="muted">
               {text(
                 lang,
@@ -387,6 +522,10 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
       setTab("threads");
     }
   }, [subPath]);
+  const [threadSort, setThreadSort] = useState<ThreadSort>({
+    key: "tokens",
+    direction: "desc",
+  });
   const [tab, setTab] = useState("overview"),
     [policy, setPolicy] = useState<Policy>({ ...defaults }),
     [dirty, setDirty] = useState(false),
@@ -579,16 +718,6 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
             )}
           </div>
         )}
-        {(data?.scan?.failed > 0 ||
-          data?.codexScan?.failed > 0 ||
-          data?.opencodeScan?.failed > 0) && (
-          <div className="tl-notice" style={{ marginBottom: 16 }}>
-            {t(
-              "Some log records are unavailable or too large. Statistics may be incomplete.",
-              "Некоторые записи логов недоступны или слишком велики. Статистика может быть неполной.",
-            )}
-          </div>
-        )}
         {["overview", "accounts", "threads", "sessions", "events"].includes(
           tab,
         ) && (
@@ -728,22 +857,30 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                     [t("Model calls", "Обращения к модели"), usage.calls],
                     [t("Output tokens", "Выходные токены"), usage.output],
                     [t("Cache read tokens", "Чтение кэша"), usage.read],
-                  ].map(([label, v]) => (
-                    <div key={label} className="tl-metric">
+                  ].map(([label, v], index) => (
+                    <div
+                      key={label}
+                      className="tl-metric"
+                      style={
+                        {
+                          "--metric-accent": [
+                            "#aa97ff",
+                            "#6ab9ed",
+                            "#67c6a3",
+                            "#e0b763",
+                          ][index],
+                        } as any
+                      }
+                    >
                       <small>{label}</small>
                       <div className="tl-value">{n(Number(v))}</div>
                     </div>
                   ))}
                 </div>
+                <UsageBreakdown usage={usage} lang={lang} />
                 <div className="tl-grid">
                   {accounts.map((a) => (
-                    <AccountWidget
-                      key={a.id}
-                      account={a}
-                      lang={lang}
-                      onRefresh={() => void refresh()}
-                      busy={busy}
-                    />
+                    <AccountWidget key={a.id} account={a} lang={lang} />
                   ))}
                 </div>
                 {!accounts.length && (
@@ -815,13 +952,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                 </div>
                 <div className="tl-grid">
                   {accounts.map((a) => (
-                    <AccountWidget
-                      key={a.id}
-                      account={a}
-                      lang={lang}
-                      onRefresh={() => void refresh()}
-                      busy={busy}
-                    />
+                    <AccountWidget key={a.id} account={a} lang={lang} />
                   ))}
                 </div>
                 {!accounts.length && (
@@ -896,81 +1027,140 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                   <table>
                     <thead>
                       <tr>
-                        {[
-                          t("Thread", "Тред"),
-                          t("Provider", "Провайдер"),
-                          t("Calls", "Обращения"),
-                          t("Tokens", "Токены"),
-                          t("Output", "Выход"),
-                          t("Context", "Контекст"),
-                        ].map((v) => (
-                          <th key={v}>{v}</th>
+                        {(
+                          [
+                            ["title", t("Thread", "Тред")],
+                            ["provider", t("Provider", "Провайдер")],
+                            ["calls", t("Calls", "Обращения")],
+                            ["tokens", t("Tokens", "Токены")],
+                            ["output", t("Output", "Выход")],
+                            ["context", t("Context", "Контекст")],
+                          ] as [ThreadSortKey, string][]
+                        ).map(([key, label]) => (
+                          <th
+                            key={key}
+                            aria-sort={
+                              threadSort.key === key
+                                ? threadSort.direction === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                                : "none"
+                            }
+                          >
+                            <button
+                              className="tl-sort"
+                              onClick={() =>
+                                setThreadSort({
+                                  key,
+                                  direction:
+                                    threadSort.key === key
+                                      ? threadSort.direction === "asc"
+                                        ? "desc"
+                                        : "asc"
+                                      : key === "title" || key === "provider"
+                                        ? "asc"
+                                        : "desc",
+                                })
+                              }
+                            >
+                              {label}
+                              <span aria-hidden="true">
+                                {threadSort.key === key
+                                  ? threadSort.direction === "asc"
+                                    ? "↑"
+                                    : "↓"
+                                  : "↕"}
+                              </span>
+                            </button>
+                          </th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {(data?.threadStats?.rows || [])
-                        .filter(
+                      {sortThreads(
+                        (data?.threadStats?.rows || []).filter(
                           (r: any) =>
                             (!detailFilter.provider ||
                               r.provider === detailFilter.provider) &&
-                            r.title
+                            (r.title || "")
                               .toLowerCase()
                               .includes(filter.toLowerCase()),
-                        )
-                        .map((r: any) => (
-                          <tr key={r.id}>
-                            <td className="tl-title-cell">
-                              <button
+                        ),
+                        threadSort,
+                        period,
+                        lang,
+                      ).map((r: any) => (
+                        <tr key={r.id}>
+                          <td className="tl-title-cell">
+                            <button
+                              style={{
+                                border: 0,
+                                padding: 0,
+                                background: "transparent",
+                                textAlign: "left",
+                              }}
+                              onClick={() => navigate.toThread(r.id)}
+                            >
+                              <strong>{r.title}</strong>
+                            </button>
+                            <small>
+                              {r.models || "—"}
+                              {r.nativeCalls
+                                ? " · " +
+                                  r.nativeCalls +
+                                  " " +
+                                  t(
+                                    "native subagent calls",
+                                    "обращений субагентов",
+                                  )
+                                : ""}
+                            </small>
+                          </td>
+                          <td>
+                            {r.provider
+                              ? providerName(r.provider)
+                              : "Claude Code"}
+                          </td>
+                          <td>{n(period === "day" ? r.dayCalls : r.calls)}</td>
+                          <td>{n(period === "day" ? r.dayTotal : r.total)}</td>
+                          <td>
+                            {n(period === "day" ? r.dayOutput : r.output)}
+                          </td>
+                          <td>
+                            {n(r.context)}
+                            {r.estimated ? " ≈" : ""}
+                            {r.context !== null && policy.contextStop > 0 && (
+                              <small
+                                className="tl-context-ratio"
                                 style={{
-                                  border: 0,
-                                  padding: 0,
-                                  background: "transparent",
-                                  textAlign: "left",
+                                  color:
+                                    r.context >= policy.contextStop
+                                      ? "#ed7080"
+                                      : r.context >= policy.contextWarn &&
+                                          policy.contextWarn > 0
+                                        ? "#e0b763"
+                                        : "#67c6a3",
                                 }}
-                                onClick={() => navigate.toThread(r.id)}
                               >
-                                <strong>{r.title}</strong>
-                              </button>
-                              <small>
-                                {r.models || "—"}
-                                {r.nativeCalls
-                                  ? " · " +
-                                    r.nativeCalls +
-                                    " " +
-                                    t(
-                                      "native subagent calls",
-                                      "обращений субагентов",
-                                    )
-                                  : ""}
+                                <span className="tl-mini-meter">
+                                  <span
+                                    style={{
+                                      width:
+                                        Math.min(
+                                          100,
+                                          (r.context / policy.contextStop) *
+                                            100,
+                                        ) + "%",
+                                    }}
+                                  />
+                                </span>
+                                {n((r.context / policy.contextStop) * 100)}%{" "}
+                                {t("of configured stop", "порога остановки")}
                               </small>
-                            </td>
-                            <td>
-                              {r.provider
-                                ? providerName(r.provider)
-                                : "Claude Code"}
-                            </td>
-                            <td>
-                              {n(period === "day" ? r.dayCalls : r.calls)}
-                            </td>
-                            <td>
-                              {n(period === "day" ? r.dayTotal : r.total)}
-                            </td>
-                            <td>
-                              {n(period === "day" ? r.dayOutput : r.output)}
-                            </td>
-                            <td>
-                              {n(r.context)}
-                              {r.estimated ? " ≈" : ""}
-                              {r.context !== null && policy.contextStop > 0 && (
-                                <small>
-                                  {n((r.context / policy.contextStop) * 100)}%{" "}
-                                  {t("of configured stop", "порога остановки")}
-                                </small>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                            )}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
@@ -1409,6 +1599,24 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
             )}
             {tab === "preview" && <WidgetPreview lang={lang} />}
           </>
+        )}
+        {(data?.scan?.failed > 0 ||
+          data?.codexScan?.failed > 0 ||
+          data?.opencodeScan?.failed > 0) && (
+          <details className="tl-coverage">
+            <summary>
+              {t(
+                "Data coverage · some records skipped",
+                "Покрытие данных · есть пропуски",
+              )}
+            </summary>
+            <p>
+              {t(
+                "Some log records are unavailable or too large. Statistics may be incomplete.",
+                "Некоторые записи логов недоступны или слишком велики. Статистика может быть неполной.",
+              )}
+            </p>
+          </details>
         )}
       </main>
     </div>
