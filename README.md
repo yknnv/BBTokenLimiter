@@ -11,7 +11,9 @@ Connect a provider in BB and open Token Limiter. Accounts appear automatically: 
 - Real provider subscription windows, percentages and reset times. Unknown or stale usage is never presented as zero.
 - Claude and Codex account widgets plus a persistent compact footer: highest fresh subscription percentage, additional accounts and refresh. Clicking the gauge opens the account cards.
 - English / Russian interface, field help, responsive settings and recommended defaults.
-- Seven-day token charts, per-thread and per-session statistics, provider filters, event journal and BB notifications.
+- Seven-day charts and shared thread/account/provider filters across detailed statistics, sessions and events. Subscription cards retain provider-specific names such as **Fable**.
+- A thread header showing progress toward your configured stop thresholds, with a link to that thread’s detail view.
+- Optional automatic continuation in a fresh thread when context fills up. No full-history fork or extra summarization model call.
 - Separate input, cache write, cache read and output counters. Output already includes reported thinking/reasoning; it is not added twice.
 - Configurable context, subscription, rolling 24-hour token and per-session call thresholds.
 - A **Preview** page with synthetic Claude/Codex widgets, including exhausted, unavailable and stale states. The disabled reset button is a design preview, not a live account capability.
@@ -29,7 +31,7 @@ bb plugin install git:https://github.com/yknnv/BBTokenLimiter.git
 1. Sign in to Claude Code and/or Codex in **BB → Providers**.
 2. Open **Token Limiter → Overview**. Initial history import is incremental.
 3. Open **Settings** to choose English or Russian and review the defaults.
-4. Use the footer gauge or provider buttons to open account cards without leaving a thread. The gauge displays the highest current window across accounts, not a sum. `+N` counts the remaining accounts; `—` means no fresh reading. If BB has moved the control into its overflow menu, open **More footer actions → Customize** and pin **Token Limiter usage**.
+4. Use the single footer gauge to open account cards without leaving a thread. The gauge displays the highest current window across accounts, not a sum. `+N` counts the remaining accounts; `—` means no fresh reading. If BB has moved the control into its overflow menu, open **More footer actions → Customize** and pin **Token Limiter usage**.
 
 The compact readout decorates only Token Limiter’s own managed footer control through a cleanup-safe content script. Disabling the plugin removes the decoration. If a future BB shell changes that control’s markup, the native disclosure remains usable as an icon. A small footer-only RPC avoids fetching thread history for the readout.
 
@@ -53,6 +55,22 @@ Codex statistics and account discovery are automatic; **Apply stops to Codex** s
 The daily budget is a **rolling** 24-hour sum of input, cache and output tokens, checked separately per provider on this BB instance. It is not money or subscription allowance. A metered call is not a tool invocation; Codex calls represent unique reported usage increments, which may not equal HTTP requests.
 
 The in-app **Help** explains every threshold, measurement, directory override, account/instance distinction and stopping limitation.
+
+## When a thread reaches its context threshold
+
+A message such as `Context: 100,269 tokens` refers to **that thread**, not necessarily its parent. The header shows `100.3% · 100,269 / 100,000` for the default stop threshold. This percentage is relative to the plugin threshold, not the model context window.
+
+Choose **Continue in a new thread** in the header, or enable **Continue automatically at context limit** in Settings (`autoContinue`). It defaults off in public installations. The plugin confirms the source has stopped, creates a fresh sibling in the same workspace, preserves provider/model/permissions/reasoning/service tier, and carries bounded recent task instructions, available todo state and a source reference. It does not copy the full conversation or fork provider history. Attachments in the currently blocked dispatch are preserved. The original thread and files remain available.
+
+The blocked response and header point to the continuation. If it already exists, a repeat is redirected to it rather than creating another; a **new** message sent to the old thread after transfer must be sent in the continuation. Creation is recorded durably; uncertain failures do not cause blind duplicate retries. At most three continuations are created per chain per rolling 24 hours. Missing task state produces an actionable message instead of an empty agent.
+
+Subscription and rolling daily stops still apply: a new thread never resets those budgets. Transfer is also refused if the source session has already reached its call-count stop; a fresh session has its own call counter. Budgeted/usage-limited Codex Goals are not automatically moved into unbudgeted threads; compact or resume the original Goal to preserve its budget. `/compact` is another recovery option for Claude. Stopping a thread alone is not a solution when you need to continue the task.
+
+## Detail filters and account coverage
+
+Thread, account and provider filters are shared across Overview, Accounts, Threads, Sessions and Events. The footer’s **Details →** opens this view; the thread header opens it already filtered to that thread. Subscription windows remain account-wide and cannot be decomposed into thread percentages.
+
+Logs lacking an authoritative account identity remain **Account not identified**. Selecting an account excludes those records by default. **Include this provider’s usage without verified account attribution** includes them explicitly, labelled as unassigned. Empty account-filtered results are not evidence of zero usage. Current credentials never relabel historical calls, including after switching accounts. The public provider/BB data may not contain enough identity to provide exact historical per-account allocation.
 
 ## Accounts, instances and privacy of attribution
 

@@ -51,6 +51,7 @@ const slot = renderSlot(
   {
     rpc: {
       dashboard: () => data,
+      details: () => data,
       configure: (p: any) => {
         data.policy = p;
         return p;
@@ -102,6 +103,53 @@ try {
     const full = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Limiter — ${label}</title><style>html{color-scheme:dark}html,body{height:100%;overflow:hidden}body>div{height:100%;display:flex;flex-direction:column;overflow:hidden}body{margin:0;background:#111315;--background:#111315;--card:#191c20;--foreground:#edf0f4;--muted-foreground:#9ca4b0;--border:#30353e}</style>${html}</html>`;
     await writeFile(join(output, id + ".html"), full);
     pages.push(id + ".html");
+  }
+  const progress = renderSlot(
+    app.threadHeaderRows[0],
+    { threadId: "thr_example", projectId: "p", environment: null },
+    {
+      rpc: {
+        threadProgress: () => ({
+          language: "ru",
+          enabled: true,
+          enforce: true,
+          continuation: null,
+          limits: [
+            {
+              id: "context",
+              label: "Контекст",
+              value: 100269,
+              limit: 100000,
+              warning: 80000,
+              percent: 100.269,
+              scope: "thread",
+            },
+            {
+              id: "quota:Fable",
+              label: "Fable",
+              value: 53,
+              limit: 95,
+              warning: 80,
+              percent: (53 / 95) * 100,
+              scope: "account",
+            },
+          ],
+        }),
+      },
+    },
+  );
+  try {
+    await progress.findAllByText(/100,3%/);
+    const part = dom.window.document.querySelector(
+      ".tl-thread-progress",
+    )!.outerHTML;
+    await writeFile(
+      join(output, "thread.html"),
+      `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Limiter — прогресс в треде</title><style>html{color-scheme:dark}body{margin:0;font:14px/1.5 system-ui;background:#111315;color:#edf0f4;--border:#30353e;--muted:#353535;--muted-foreground:#9ca4b0;--foreground:#edf0f4}button{font:inherit;border:1px solid #45414e;background:#24212e;color:inherit;border-radius:6px;padding:5px 9px;cursor:pointer}h2{padding:14px 20px;margin:0;font-size:18px}</style><h2>Работа над проектом · пример треда</h2>${part}<p style="padding:25px;color:#9ca4b0">Демонстрационные данные. Прогресс рассчитан от порога плагина 100 000 токенов. Исходный тред сохраняется; продолжение открывается с короткой передачей.</p></html>`,
+    );
+    pages.push("thread.html");
+  } finally {
+    progress.lifecycle.unmount();
   }
   console.log(JSON.stringify({ output, pages }));
 } finally {

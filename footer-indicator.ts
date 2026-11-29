@@ -53,7 +53,18 @@ export function compactUsage(value: FooterReading, now = Date.now()) {
       ({ a, percent: p }) =>
         (a.provider === "codex" ? "Codex" : "Claude Code") +
         ": " +
-        (p < 0 ? "—" : p + "%"),
+        (p < 0 ? "—" : p + "%") +
+        (p >= 0
+          ? " · " +
+            a.windows
+              .filter(
+                (w) =>
+                  (!w.resetsAt || Date.parse(w.resetsAt) > now) &&
+                  w.usedPercent === p,
+              )
+              .map((w) => w.label)
+              .join(", ")
+          : ""),
     )
     .join(" · ");
   return {

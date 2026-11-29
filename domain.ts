@@ -11,6 +11,7 @@ export type Policy = {
   codexConfigDir: string;
   codexEnforce: boolean;
   claudeConfigDir: string;
+  autoContinue: boolean;
   enabled: boolean;
   enforce: boolean;
   keyLabel: string;
@@ -28,6 +29,7 @@ export const defaults: Policy = {
   codexConfigDir: "",
   codexEnforce: false,
   claudeConfigDir: "",
+  autoContinue: false,
   enabled: true,
   enforce: true,
   keyLabel: "local",

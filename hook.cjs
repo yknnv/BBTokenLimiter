@@ -73,8 +73,22 @@ function run(input, policy, now = Date.now()) {
       ? ". Откройте Token Limiter: сожмите контекст, начните новый тред или измените пороги."
       : ". Open Token Limiter: compact context, start a new thread, or adjust thresholds.");
   return input.hook_event_name === "UserPromptSubmit"
-    ? { decision: "block", reason }
-    : { continue: false, stopReason: reason };
+    ? {
+        decision: "block",
+        reason,
+        __contextLimit:
+          context !== null &&
+          policy.contextStop > 0 &&
+          context >= policy.contextStop,
+      }
+    : {
+        continue: false,
+        stopReason: reason,
+        __contextLimit:
+          context !== null &&
+          policy.contextStop > 0 &&
+          context >= policy.contextStop,
+      };
 }
 module.exports = { run, contextFromTail };
 if (require.main === module) {
@@ -89,6 +103,29 @@ if (require.main === module) {
       ),
     );
     const result = run(input, policy);
-    if (result) process.stdout.write(JSON.stringify(result));
+    if (result) {
+      const { __contextLimit, ...reply } = result;
+      if (
+        __contextLimit &&
+        policy.autoContinue &&
+        typeof input.session_id === "string" &&
+        /^[a-zA-Z0-9_-]{1,128}$/.test(input.session_id)
+      ) {
+        const dir = path.join(
+          os.homedir(),
+          ".local/share/bb-token-limiter/continuation-requests",
+        );
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const destination = path.join(dir, input.session_id + ".json");
+        const tmp = destination + ".tmp-" + process.pid;
+        fs.writeFileSync(
+          tmp,
+          JSON.stringify({ session: input.session_id, createdAt: Date.now() }),
+          { mode: 0o600 },
+        );
+        fs.renameSync(tmp, destination);
+      }
+      process.stdout.write(JSON.stringify(reply));
+    }
   } catch {}
 }

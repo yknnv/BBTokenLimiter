@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { definePluginApp, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  definePluginApp,
+  useRpc,
+  useBbNavigate,
+  type ExperimentalThreadHeaderRowProps,
+} from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 import { defaults, total, type Policy } from "./domain";
 import {
@@ -11,6 +16,9 @@ import {
   type Lang,
 } from "./widgets";
 import type { Account } from "./accounts";
+import { ThreadProgress } from "./thread-progress";
+import { emptyFilter, type DetailFilter } from "./detail-scope";
+import type { LimitProgress } from "./progress";
 import { styles } from "./styles";
 import {
   footerLabel,
@@ -18,19 +26,26 @@ import {
   resetFooter,
   mountFooterIndicator,
 } from "./footer-indicator";
-function useDashboard(compact = false) {
+function useDashboard(compact = false, filter?: DetailFilter) {
+  const filterKey = filter ? JSON.stringify(filter) : "";
   const rpc = useRpc<typeof rpcContract>();
   const [data, setData] = useState<any>(null),
     [error, setError] = useState(false),
     [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try {
-      setData(await rpc.call(compact ? "footer" : "dashboard"));
+      setData(
+        compact
+          ? await rpc.call("footer")
+          : filterKey
+            ? await rpc.call("details", JSON.parse(filterKey))
+            : await rpc.call("dashboard"),
+      );
       setError(false);
     } catch {
       setError(true);
     }
-  }, [rpc, compact]);
+  }, [rpc, compact, filterKey]);
   useEffect(() => {
     void load();
     const id = setInterval(() => void load(), 10000);
@@ -284,6 +299,7 @@ function Footer({
   dismiss: () => void;
   provider?: string;
 }) {
+  const navigate = useBbNavigate();
   const { data, error, busy, refresh } = useDashboard(true);
   const lang: Lang = data?.policy?.language || "en";
   const accounts = accountsOf(data).filter(
@@ -293,6 +309,17 @@ function Footer({
     <div className="tl tl-footer">
       <style>{styles}</style>
       <div className="tl-stack">
+        <div className="tl-row" style={{ padding: "8px 12px" }}>
+          <strong>{text(lang, "Subscription usage", "Расход подписки")}</strong>
+          <button
+            onClick={() => {
+              dismiss();
+              navigate.toPluginPanel("token-limiter");
+            }}
+          >
+            {text(lang, "Details →", "Детализация →")}
+          </button>
+        </div>
         {accounts.map((a) => (
           <AccountWidget
             key={a.id}
@@ -331,22 +358,30 @@ function Footer({
     </div>
   );
 }
-function ClaudeFooter(props: { dismiss: () => void }) {
-  return <Footer {...props} provider="claude-code" />;
-}
-function CodexFooter(props: { dismiss: () => void }) {
-  return <Footer {...props} provider="codex" />;
-}
-function UsageGuard() {
-  const { rpc, data, error, busy, refresh, load } = useDashboard();
+function UsageGuard({ subPath = "" }: { subPath?: string }) {
+  const [detailFilter, setDetailFilter] = useState<DetailFilter>({
+    ...emptyFilter,
+    threadId: /^threads\/(thr_[a-z0-9]+)$/.exec(subPath)?.[1] || null,
+  });
+  const navigate = useBbNavigate();
+  const { rpc, data, error, busy, refresh, load } = useDashboard(
+    false,
+    detailFilter,
+  );
+  useEffect(() => {
+    const id = /^threads\/(thr_[a-z0-9]+)$/.exec(subPath)?.[1];
+    if (id) {
+      setDetailFilter({ ...emptyFilter, threadId: id });
+      setTab("threads");
+    }
+  }, [subPath]);
   const [tab, setTab] = useState("overview"),
     [policy, setPolicy] = useState<Policy>({ ...defaults }),
     [dirty, setDirty] = useState(false),
     [saving, setSaving] = useState(false),
     [message, setMessage] = useState(""),
     [filter, setFilter] = useState(""),
-    [period, setPeriod] = useState("day"),
-    [provider, setProvider] = useState("all");
+    [period, setPeriod] = useState("day");
   useEffect(() => {
     if (data && !dirty) setPolicy({ ...defaults, ...data.policy });
   }, [data, dirty]);
@@ -380,7 +415,18 @@ function UsageGuard() {
       setSaving(false);
     }
   };
-  const accounts = accountsOf(data);
+  const allAccounts = accountsOf(data);
+  const selectedThread = (
+    data?.filterOptions?.threads ||
+    data?.threadStats?.rows ||
+    []
+  ).find((r: any) => r.id === detailFilter.threadId);
+  const accounts = allAccounts.filter(
+    (a) =>
+      (!detailFilter.accountId || detailFilter.accountId === a.id) &&
+      (!detailFilter.provider || detailFilter.provider === a.provider) &&
+      (!selectedThread?.provider || selectedThread.provider === a.provider),
+  );
   const usage = data?.daily || {
     calls: 0,
     input: 0,
@@ -389,7 +435,7 @@ function UsageGuard() {
     output: 0,
   };
   const switchField = (
-    key: "enabled" | "enforce" | "codexEnforce",
+    key: "enabled" | "enforce" | "codexEnforce" | "autoContinue",
     title: string,
     help: string,
   ) => (
@@ -527,6 +573,129 @@ function UsageGuard() {
             )}
           </div>
         )}
+        {["overview", "accounts", "threads", "sessions", "events"].includes(
+          tab,
+        ) && (
+          <div
+            className="tl-card tl-detail-filters"
+            style={{ marginBottom: 18 }}
+          >
+            <div className="tl-toolbar" style={{ marginBottom: 0 }}>
+              <label className="tl-field">
+                <span>{t("Thread", "Тред")}</span>
+                <select
+                  aria-label={t("Filter by thread", "Фильтр по треду")}
+                  value={detailFilter.threadId || ""}
+                  onChange={(e) =>
+                    setDetailFilter((f) => ({
+                      ...f,
+                      threadId: e.target.value || null,
+                    }))
+                  }
+                >
+                  <option value="">{t("All threads", "Все треды")}</option>
+                  <option value="unmapped">
+                    {t("Unmapped sessions", "Сессии без треда")}
+                  </option>
+                  {(
+                    data?.filterOptions?.threads ||
+                    data?.threadStats?.rows ||
+                    []
+                  ).map((r: any) => (
+                    <option value={r.id} key={r.id}>
+                      {r.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="tl-field">
+                <span>{t("Account", "Аккаунт")}</span>
+                <select
+                  aria-label={t("Filter by account", "Фильтр по аккаунту")}
+                  value={detailFilter.accountId || ""}
+                  onChange={(e) =>
+                    setDetailFilter((f) => ({
+                      ...f,
+                      accountId: e.target.value || null,
+                    }))
+                  }
+                >
+                  <option value="">{t("All accounts", "Все аккаунты")}</option>
+                  <option value="unknown">
+                    {t("Account not identified", "Аккаунт не определён")}
+                  </option>
+                  {allAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {providerName(a.provider)} · {a.email || a.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="tl-field">
+                <span>{t("Provider", "Провайдер")}</span>
+                <select
+                  aria-label={t("Provider", "Провайдер")}
+                  value={detailFilter.provider || "all"}
+                  onChange={(e) =>
+                    setDetailFilter((f) => ({
+                      ...f,
+                      provider:
+                        e.target.value === "all" ? null : e.target.value,
+                    }))
+                  }
+                >
+                  <option value="all">
+                    {t("All providers", "Все провайдеры")}
+                  </option>
+                  <option value="claude-code">Claude Code</option>
+                  <option value="codex">Codex</option>
+                </select>
+              </label>
+              <button onClick={() => setDetailFilter({ ...emptyFilter })}>
+                {t("Reset filters", "Сбросить фильтры")}
+              </button>
+            </div>
+            {detailFilter.accountId && detailFilter.accountId !== "unknown" && (
+              <label className="tl-switch">
+                <span>
+                  <small>
+                    {t(
+                      "Include this provider’s usage without verified account attribution",
+                      "Включать расход этого провайдера без подтверждённой привязки к аккаунту",
+                    )}
+                  </small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={detailFilter.includeUnattributed}
+                  onChange={(e) =>
+                    setDetailFilter((f) => ({
+                      ...f,
+                      includeUnattributed: e.target.checked,
+                    }))
+                  }
+                />
+              </label>
+            )}
+            <small>
+              {t(
+                "Subscription windows are account-wide. Thread filters apply to local token history. Logs without account identity stay unassigned; signing in does not relabel old usage.",
+                "Окна подписки общие для аккаунта. Фильтр треда применяется к локальной истории токенов. Логи без идентификатора аккаунта остаются без привязки; текущий вход не переименовывает историю.",
+              )}
+            </small>
+          </div>
+        )}
+        {detailFilter.accountId &&
+          detailFilter.accountId !== "unknown" &&
+          !detailFilter.includeUnattributed &&
+          data?.accountUnassigned > 0 && (
+            <div className="tl-notice" style={{ marginBottom: 16 }}>
+              {t(
+                "Some usage has no verified account identity and is excluded from this account filter. Empty results do not mean zero usage. Enable the checkbox above to inspect this provider’s unassigned history.",
+                "Часть расхода не содержит подтверждённого аккаунта и исключена из этой выборки. Пустая выборка не означает нулевой расход. Включите флажок выше, чтобы посмотреть историю провайдера без привязки.",
+              )}
+            </div>
+          )}
         {!data && !error ? (
           <p className="muted">{t("Loading…", "Загрузка…")}</p>
         ) : (
@@ -705,17 +874,6 @@ function UsageGuard() {
                     </option>
                     <option value="all">{t("All time", "Всё время")}</option>
                   </select>
-                  <select
-                    aria-label={t("Provider", "Провайдер")}
-                    value={provider}
-                    onChange={(e) => setProvider(e.target.value)}
-                  >
-                    <option value="all">
-                      {t("All providers", "Все провайдеры")}
-                    </option>
-                    <option value="claude-code">Claude Code</option>
-                    <option value="codex">Codex</option>
-                  </select>
                 </div>
                 <div className="tl-table-wrap">
                   <table>
@@ -737,7 +895,8 @@ function UsageGuard() {
                       {(data?.threadStats?.rows || [])
                         .filter(
                           (r: any) =>
-                            (provider === "all" || r.provider === provider) &&
+                            (!detailFilter.provider ||
+                              r.provider === detailFilter.provider) &&
                             r.title
                               .toLowerCase()
                               .includes(filter.toLowerCase()),
@@ -745,7 +904,17 @@ function UsageGuard() {
                         .map((r: any) => (
                           <tr key={r.id}>
                             <td className="tl-title-cell">
-                              <strong>{r.title}</strong>
+                              <button
+                                style={{
+                                  border: 0,
+                                  padding: 0,
+                                  background: "transparent",
+                                  textAlign: "left",
+                                }}
+                                onClick={() => navigate.toThread(r.id)}
+                              >
+                                <strong>{r.title}</strong>
+                              </button>
                               <small>
                                 {r.models || "—"}
                                 {r.nativeCalls
@@ -776,6 +945,12 @@ function UsageGuard() {
                             <td>
                               {n(r.context)}
                               {r.estimated ? " ≈" : ""}
+                              {r.context !== null && policy.contextStop > 0 && (
+                                <small>
+                                  {n((r.context / policy.contextStop) * 100)}%{" "}
+                                  {t("of configured stop", "порога остановки")}
+                                </small>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -807,6 +982,8 @@ function UsageGuard() {
                       <tr>
                         {[
                           t("Session", "Сессия"),
+                          t("Account", "Аккаунт"),
+                          t("Thread", "Тред"),
                           t("Provider", "Провайдер"),
                           t("Calls", "Обращения"),
                           t("Input", "Вход"),
@@ -824,6 +1001,25 @@ function UsageGuard() {
                           <td className="tl-title-cell">
                             <code>{s.session}</code>
                             <small>{s.project}</small>
+                          </td>
+                          <td>
+                            {s.accountId
+                              ? allAccounts.find((a) => a.id === s.accountId)
+                                  ?.email || s.accountId
+                              : t("Not identified", "Не определён")}
+                          </td>
+                          <td>
+                            {s.threadId ? (
+                              <button
+                                onClick={() => navigate.toThread(s.threadId)}
+                              >
+                                {(data?.filterOptions?.threads || []).find(
+                                  (r: any) => r.id === s.threadId,
+                                )?.title || s.threadId}
+                              </button>
+                            ) : (
+                              t("Unmapped", "Без привязки")
+                            )}
                           </td>
                           <td>{providerName(s.provider || "claude-code")}</td>
                           {["calls", "input", "write", "read", "output"].map(
@@ -898,6 +1094,17 @@ function UsageGuard() {
                     t(
                       "Block new requests and stop running BB threads between steps. Recommended: on.",
                       "Блокировать новые запросы и останавливать треды BB между шагами. Рекомендуется: вкл.",
+                    ),
+                  )}
+                  {switchField(
+                    "autoContinue",
+                    t(
+                      "Continue automatically at context limit",
+                      "Автоматически продолжать при заполнении контекста",
+                    ),
+                    t(
+                      "Creates a fresh sibling thread with the task and a short handoff. Keeps the workspace and provider options. Never bypasses subscription/daily caps. Maximum 3 continuations per chain per 24 hours. Recommended default: off.",
+                      "Создаёт новый соседний тред с задачей и короткой передачей. Сохраняет рабочую среду и параметры провайдера. Не обходит подписку и суточный бюджет. До 3 продолжений на цепочку за 24 часа. По умолчанию: выкл.",
                     ),
                   )}
                   {switchField(
@@ -1108,6 +1315,23 @@ function help(lang: Lang) {
   const t = (en: string, ru: string) => text(lang, en, ru);
   return [
     [
+      t(
+        "What should I do after a context stop?",
+        "Что делать после остановки по контексту?",
+      ),
+      t(
+        "The threshold applies to this thread, not necessarily its parent. Its header shows progress toward the configured stop. Choose Continue in a new thread or enable automatic continuation in Settings. It transfers a short task handoff in the same workspace and keeps the source. At most 3 continuations per chain per 24 hours. Subscription/daily stops still apply; budgeted Codex Goals are not moved automatically.",
+        "Порог относится к этому треду, не обязательно к его родителю. В заголовке показан процент до настроенной остановки. Нажмите «Продолжить в новом треде» или включите автоматическое продолжение в настройках. Переносятся короткая передача задачи и та же рабочая среда; источник сохраняется. До 3 продолжений на цепочку за 24 часа. Лимиты подписки и суток сохраняются; цели Codex с бюджетом не переносятся автоматически.",
+      ),
+    ],
+    [
+      t("How do the detail filters work?", "Как работают фильтры детализации?"),
+      t(
+        "Thread/account/provider filters apply to local metrics, charts, sessions and events. Account windows are shared across threads. Usage without a recorded account identity is unassigned, not relabelled to the current login. Include it explicitly with the checkbox if needed. Fable and other provider-specific windows keep their own names.",
+        "Фильтры треда, аккаунта и провайдера действуют на локальные счётчики, графики, сессии и события. Окна аккаунта общие для тредов. Расход без идентификатора аккаунта остаётся без привязки, а не приписывается текущему входу. При необходимости включите его отдельным флажком. Fable и другие окна провайдера сохраняют свои названия.",
+      ),
+    ],
+    [
       t("How do I get started?", "Как начать?"),
       t(
         "Sign in to Claude or Codex in BB → Providers. Open this plugin. Account cards and local statistics appear automatically. No separate keys or passwords are needed.",
@@ -1201,6 +1425,11 @@ function help(lang: Lang) {
   ];
 }
 export default definePluginApp((app) => {
+  app.slots.experimental_threadHeaderRow({
+    id: "limit-progress",
+    order: 40,
+    component: ThreadProgress,
+  });
   app.contentScripts.register({
     id: "compact-footer",
     mount: ({ signal }) => mountFooterIndicator(signal),
@@ -1222,19 +1451,5 @@ export default definePluginApp((app) => {
     label: footerLabel,
     icon: "Gauge",
     component: Footer,
-  });
-  app.experimental_sidebarFooter.register({
-    kind: "disclosure",
-    id: "claude",
-    label: "Token Limiter · Claude Code",
-    icon: "Sparkles",
-    component: ClaudeFooter,
-  });
-  app.experimental_sidebarFooter.register({
-    kind: "disclosure",
-    id: "codex",
-    label: "Token Limiter · Codex",
-    icon: "Code",
-    component: CodexFooter,
   });
 });

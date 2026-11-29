@@ -6,6 +6,22 @@ export const text = (lang: Lang, en: string, ru: string) =>
   lang === "ru" ? ru : en;
 export const providerName = (p: string) =>
   p === "codex" ? "Codex" : "Claude Code";
+export function windowLabel(w: Account["windows"][number], lang: Lang) {
+  const base =
+    w.kind === "five-hour"
+      ? text(lang, "5-hour limit", "Лимит на 5 часов")
+      : w.kind === "weekly"
+        ? text(lang, "Weekly limit", "Недельный лимит")
+        : w.kind === "daily"
+          ? text(lang, "Daily limit", "Дневной лимит")
+          : w.label;
+  const generic =
+    /^(current session|weekly limit|weekly|5[- ]?hour( limit)?|daily( limit)?|недельный лимит|5 часов)$/i.test(
+      w.label,
+    );
+  const detail = w.model || (!generic && w.label !== base ? w.label : "");
+  return detail ? base + " · " + detail : base;
+}
 export function Mark() {
   return (
     <svg className="tl-logo" viewBox="0 0 48 48" fill="none" aria-hidden="true">
@@ -67,14 +83,7 @@ export function AccountWidget({
   const t = (en: string, ru: string) => text(lang, en, ru);
   const stale =
     a.status !== "ok" || !a.observedAt || Date.now() - a.observedAt > 300000;
-  const label = (w: Account["windows"][number]) =>
-    w.kind === "five-hour"
-      ? t("5-hour limit", "Лимит на 5 часов")
-      : w.kind === "weekly"
-        ? t("Weekly limit", "Недельный лимит")
-        : w.kind === "daily"
-          ? t("Daily limit", "Дневной лимит")
-          : w.label;
+  const label = (w: Account["windows"][number]) => windowLabel(w, lang);
   return (
     <section
       className="tl-card tl-account"
@@ -231,6 +240,13 @@ export function demoAccounts(): Account[] {
           kind: "weekly",
           label: "Weekly",
           usedPercent: 35,
+          resetsAt: new Date(Date.now() + 172800000).toISOString(),
+        },
+        {
+          id: "fable",
+          kind: "weekly",
+          label: "Fable",
+          usedPercent: 53,
           resetsAt: new Date(Date.now() + 172800000).toISOString(),
         },
       ],

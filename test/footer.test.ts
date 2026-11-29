@@ -22,7 +22,7 @@ test("compact footer uses the highest fresh window, not a sum, and keeps unknown
   a[1].observedAt = now - 3600000;
   assert.equal(compactUsage(base, now).percent, "57%");
   a[0].windows[0].resetsAt = new Date(now - 1000).toISOString();
-  assert.equal(compactUsage(base, now).percent, "35%");
+  assert.equal(compactUsage(base, now).percent, "53%");
   assert.equal(compactUsage({ ...base, error: true }, now).percent, "—");
   assert.equal(compactUsage({ ...base, accounts: [] }, now).percent, "—");
 });

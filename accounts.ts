@@ -12,6 +12,7 @@ export type Account = {
     id: string;
     kind: string;
     label: string;
+    model?: string | null;
     usedPercent: number;
     resetsAt: string | null;
   }[];
@@ -42,6 +43,7 @@ const reading = z.object({
           id: z.string(),
           kind: z.string().default("custom"),
           label: z.string(),
+          model: z.string().nullable().optional(),
           usedPercent: z.number().finite().min(0),
           resetsAt: z.string().nullable(),
         }),

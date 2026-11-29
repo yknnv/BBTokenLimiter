@@ -17,7 +17,7 @@ Object.defineProperties(globalThis, {
 test("dashboard renders real quota and edits validated user thresholds through RPC", async () => {
   const { loadPluginApp, renderSlot } =
     await import("@get-bb/plugin-sdk/testing/app");
-  const { fireEvent } = await import("@testing-library/react");
+  const { fireEvent, act } = await import("@testing-library/react");
   const app = await loadPluginApp(() => import("../app"));
   let saved: any = null;
   const data = {
@@ -71,6 +71,7 @@ test("dashboard renders real quota and edits validated user thresholds through R
     {
       rpc: {
         dashboard: () => data,
+        details: () => data,
         configure: (p: any) => {
           saved = p;
           return p;
@@ -92,7 +93,7 @@ test("dashboard renders real quota and edits validated user thresholds through R
     );
     assert.ok(slot.getByText(/демонстрационные данные/));
     fireEvent.click(slot.getByRole("button", { name: "Треды", exact: true }));
-    await slot.findByText("Thread usage fixture");
+    await slot.findAllByText("Thread usage fixture");
     assert.equal(
       (slot.getByLabelText("Период статистики") as HTMLSelectElement).value,
       "day",
@@ -119,6 +120,58 @@ test("dashboard renders real quota and edits validated user thresholds through R
     fireEvent.click(slot.getByRole("button", { name: "Help", exact: true }));
     await slot.findByText("How do I get started?");
     assert.ok(slot.getByText(/What were/));
+    assert.equal(app.experimentalSidebarFooterItems.length, 1);
+    fireEvent.click(
+      slot.getByRole("button", { name: "Overview", exact: true }),
+    );
+    fireEvent.change(slot.getByLabelText("Filter by thread"), {
+      target: { value: "thr_usage" },
+    });
+    fireEvent.click(
+      slot.getByRole("button", { name: "Sessions", exact: true }),
+    );
+    assert.equal(
+      (slot.getByLabelText("Filter by thread") as HTMLSelectElement).value,
+      "thr_usage",
+    );
+    const progress = renderSlot(
+      app.threadHeaderRows[0],
+      { threadId: "thr_usage", projectId: "p", environment: null },
+      {
+        rpc: {
+          threadProgress: () => ({
+            language: "en",
+            enabled: true,
+            enforce: true,
+            limits: [
+              {
+                id: "context",
+                label: "Context",
+                value: 100269,
+                limit: 100000,
+                warning: 80000,
+                percent: 100.269,
+                scope: "thread",
+              },
+            ],
+            continuation: null,
+          }),
+          continueThread: () => ({ threadId: "thr_new" }),
+        },
+      },
+    );
+    try {
+      await progress.findByText(/Context: 100.3%/);
+      await act(async () => {
+        fireEvent.click(
+          progress.getByRole("button", { name: "Continue in a new thread" }),
+        );
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      assert.ok(progress.inspection.navigateCalls.length > 0);
+    } finally {
+      progress.lifecycle.unmount();
+    }
   } finally {
     slot.lifecycle.unmount();
     dom.window.close();

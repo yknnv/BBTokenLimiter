@@ -108,7 +108,13 @@ export class ThreadMeter {
       }
     }
   }
-  report() {
+  report(
+    scope: { where: string; args: unknown[]; scoped: boolean } = {
+      where: "1",
+      args: [],
+      scoped: false,
+    },
+  ) {
     const since = Date.now() - 86400000;
     const rows = this.db
       .prepare(
@@ -120,16 +126,16 @@ export class ThreadMeter {
       coalesce(sum(CASE WHEN c.timestamp>=? THEN c.input+c.write+c.read+c.output ELSE 0 END),0) dayTotal,
       coalesce(sum(CASE WHEN c.timestamp>=? THEN c.output ELSE 0 END),0) dayOutput,
       max(c.timestamp) lastAt,group_concat(DISTINCT c.model) models
-      FROM thread_index t LEFT JOIN session_threads s ON s.thread=t.id LEFT JOIN calls c ON c.session=s.session
-      GROUP BY t.id HAVING count(c.id)>0 OR t.provider IN ('claude-code','codex')
+      FROM thread_index t LEFT JOIN session_threads s ON s.thread=t.id LEFT JOIN calls c ON c.session=s.session AND (${scope.where})
+      GROUP BY t.id HAVING count(c.id)>0 OR (${scope.scoped ? "0" : "1"} AND t.provider IN ('claude-code','codex'))
       ORDER BY dayTotal DESC,total DESC LIMIT 200`,
       )
-      .all(since, since, since);
+      .all(since, since, since, ...scope.args);
     const unmapped = this.db
       .prepare(
-        "SELECT count(*) calls,coalesce(sum(input+write+read+output),0) total FROM calls c WHERE NOT EXISTS(SELECT 1 FROM session_threads s WHERE s.session=c.session)",
+        `SELECT count(*) calls,coalesce(sum(input+write+read+output),0) total FROM calls c WHERE NOT EXISTS(SELECT 1 FROM session_threads s WHERE s.session=c.session) AND (${scope.where})`,
       )
-      .get();
+      .get(...scope.args);
     return {
       rows,
       unmapped,

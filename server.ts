@@ -2,10 +2,21 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { mkdir, readFile, writeFile, rename, copyFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  writeFile,
+  rename,
+  copyFile,
+  readdir,
+  unlink,
+} from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { callScope, emptyFilter, type DetailFilter } from "./detail-scope";
+import { limitProgress } from "./progress";
+import { Continuations, continuationFailure } from "./continuation";
 import { Accounts } from "./accounts";
 import { CodexCollector } from "./codex-collector";
 import { Collector } from "./collector";
@@ -27,6 +38,7 @@ const policySchema = z
     codexConfigDir: z.string().max(4096),
     codexEnforce: z.boolean(),
     claudeConfigDir: z.string().max(4096),
+    autoContinue: z.boolean(),
     enabled: z.boolean(),
     enforce: z.boolean(),
     keyLabel: z.string().trim().min(1).max(60),
@@ -47,7 +59,27 @@ const policySchema = z
       ctx.addIssue({ code: "custom", message: (e as Error).message });
     }
   });
+const filterSchema = z
+  .object({
+    threadId: z
+      .string()
+      .regex(/^(thr_[a-z0-9]+|unmapped)$/)
+      .nullable(),
+    accountId: z.string().max(300).nullable(),
+    provider: z.enum(["claude-code", "codex"]).nullable(),
+    includeUnattributed: z.boolean(),
+  })
+  .strict();
 export const rpcContract = defineRpcContract({
+  details: { input: filterSchema, output: z.any() },
+  continueThread: {
+    input: z.object({ threadId: z.string().regex(/^thr_[a-z0-9]+$/) }),
+    output: z.object({ threadId: z.string() }),
+  },
+  threadProgress: {
+    input: z.object({ threadId: z.string().regex(/^thr_[a-z0-9]+$/) }),
+    output: z.any(),
+  },
   dashboard: { input: z.null(), output: z.any() },
   footer: { input: z.null(), output: z.any() },
   configure: { input: policySchema, output: policySchema },
@@ -82,6 +114,13 @@ export async function createPlugin(
     experimental_schema: number,
   });
   const settings = bb.settings.define({
+    autoContinue: {
+      type: "boolean",
+      label: "Automatically continue in a fresh thread at context limit",
+      description:
+        "Carries a short handoff, not full history. Maximum 3 per chain per 24 h. Never bypasses subscription or daily limits.",
+      default: false,
+    },
     language: {
       type: "select",
       label: "Language / Язык",
@@ -169,6 +208,8 @@ export async function createPlugin(
     "ALTER TABLE calls ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude-code'",
     "CREATE TABLE codex_cursors(path TEXT PRIMARY KEY,inode INTEGER NOT NULL,offset INTEGER NOT NULL,state TEXT NOT NULL,skipping INTEGER NOT NULL DEFAULT 0)",
     "CREATE INDEX calls_provider_time ON calls(provider,timestamp)",
+    "ALTER TABLE calls ADD COLUMN account_id TEXT",
+    "CREATE TABLE continuations(source TEXT PRIMARY KEY,target TEXT,root TEXT NOT NULL,created_at INTEGER NOT NULL,error TEXT)",
   ]);
   const instanceId =
     (await bb.storage.kv.get<string>("instance-id")) || randomUUID();
@@ -180,6 +221,7 @@ export async function createPlugin(
     language: initial.language === "ru" ? "ru" : "en",
   };
   const accounts = new Accounts(bb.sdk.plugins);
+  const continuations = new Continuations(db, bb.sdk.threads);
   const codexDir = () =>
     p.codexConfigDir || process.env.CODEX_HOME || join(home, ".codex");
   let codexCollector = new CodexCollector(db, codexDir());
@@ -213,6 +255,13 @@ export async function createPlugin(
   let hookStatus = "не установлен";
   const alerts = new Map<string, string>();
   const pendingStops = new Map<string, string>();
+  const pendingContinuationInput = new Map<
+    string,
+    {
+      blocks?: import("@get-bb/plugin-sdk").MessageDispatchHookContext["input"]["blocks"];
+      execution?: import("@get-bb/plugin-sdk").MessageDispatchHookContext["requestedExecution"];
+    }
+  >();
   let settingsTask = Promise.resolve();
   const compacting = new Set<string>();
   const active = new Map<
@@ -347,6 +396,83 @@ export async function createPlugin(
       })),
     };
   }
+  async function continueAtContext(
+    id: string,
+    blocks?: import("@get-bb/plugin-sdk").MessageDispatchHookContext["input"]["blocks"],
+    execution?: import("@get-bb/plugin-sdk").MessageDispatchHookContext["requestedExecution"],
+    manual = false,
+  ) {
+    if (policyError) throw new Error(policyError);
+    const t = await bb.sdk.threads.get({ threadId: id });
+    const info = await threadDecision(id, t.providerId);
+    if (!p.contextStop || info.context === null || info.context < p.contextStop)
+      throw new Error(
+        p.language === "ru"
+          ? "Порог контекста не достигнут"
+          : "Context threshold not reached",
+      );
+    const calls = info.session
+      ? aggregate("WHERE session=?", [info.session]).calls
+      : 0;
+    const other = decide(
+      { ...p, contextStop: 0, contextWarn: 0 },
+      null,
+      total(
+        aggregate("WHERE timestamp>=? AND provider=?", [
+          Date.now() - 86400000,
+          t.providerId,
+        ]),
+      ),
+      calls,
+      providerQuota(t.providerId),
+    );
+    if (other.level === "stop")
+      throw new Error(
+        (p.language === "ru"
+          ? "Новый тред не снимает другие лимиты: "
+          : "A fresh thread cannot bypass other limits: ") +
+          other.reasons.join("; "),
+      );
+    if (["active", "starting", "stopping"].includes(t.status)) {
+      if (blocks) pendingContinuationInput.set(id, { blocks, execution });
+      await bb.sdk.threads.stop({ threadId: id });
+      const after = await bb.sdk.threads.get({ threadId: id });
+      if (["active", "starting", "stopping"].includes(after.status)) {
+        const folder = join(stateDirectory, "continuation-requests");
+        await mkdir(folder, { recursive: true, mode: 0o700 });
+        await atomic(join(folder, "thread-" + id + ".json"), {
+          thread: id,
+          createdAt: Date.now(),
+        });
+        throw new Error(
+          p.language === "ru"
+            ? "Ожидается остановка исходного треда; продолжение создастся после подтверждения"
+            : "Waiting for source thread to stop before continuing",
+        );
+      }
+    }
+    let target: string;
+    try {
+      target = await continuations.create(id, blocks, execution);
+    } catch (e) {
+      pendingContinuationInput.delete(id);
+      throw new Error(continuationFailure(e, p.language));
+    }
+    pendingContinuationInput.delete(id);
+    await notify(
+      "continued:" + id,
+      "continued",
+      [
+        (p.language === "ru"
+          ? "Контекст заполнен. Продолжение: "
+          : "Context full. Continue in: ") +
+          "@thread:" +
+          target,
+      ],
+      target,
+    );
+    return target;
+  }
   async function writePolicy() {
     const accountDecision = decide(
       p,
@@ -371,6 +497,7 @@ export async function createPlugin(
       language: p.language,
       enabled: p.enabled && !policyError && !disposed,
       enforce: p.enforce,
+      autoContinue: p.autoContinue,
       contextStop: p.contextStop,
       sessionCallsStop: p.sessionCallsStop,
       sessionCalls,
@@ -434,6 +561,72 @@ export async function createPlugin(
       await atomic(path, { ...cfg, hooks });
     }
     hookStatus = "установлен";
+  }
+  async function processContinuationRequests() {
+    if (policyError) return;
+    const folder = join(stateDirectory, "continuation-requests");
+    const files = await readdir(folder).catch(() => []);
+    for (const file of files
+      .filter((f) => /^[a-zA-Z0-9_-]+\.json$/.test(f))
+      .slice(0, 20)) {
+      const path = join(folder, file);
+      try {
+        const raw = await readFile(path, "utf8");
+        if (raw.length > 2048) {
+          await unlink(path);
+          continue;
+        }
+        const req = JSON.parse(raw);
+        if (
+          (typeof req.session !== "string" &&
+            !(
+              typeof req.thread === "string" &&
+              /^thr_[a-z0-9]+$/.test(req.thread)
+            )) ||
+          !Number.isFinite(req.createdAt) ||
+          Date.now() - req.createdAt > 86400000
+        ) {
+          await unlink(path);
+          continue;
+        }
+        if (
+          req.manual !== true &&
+          (!p.autoContinue || !p.enabled || !p.enforce)
+        )
+          continue;
+        const link = req.thread
+          ? { thread: req.thread }
+          : (db
+              .prepare("SELECT thread FROM session_threads WHERE session=?")
+              .get(req.session) as { thread: string } | undefined);
+        if (!link) continue;
+        const t = await bb.sdk.threads.get({ threadId: link.thread });
+        if (["active", "starting", "stopping"].includes(t.status)) continue;
+        try {
+          const pending = pendingContinuationInput.get(link.thread);
+          await continueAtContext(
+            link.thread,
+            pending?.blocks,
+            pending?.execution,
+            req.manual === true,
+          );
+        } catch (e) {
+          await notify(
+            "continuation-failed:" + link.thread,
+            "warn",
+            [
+              (p.language === "ru"
+                ? "Автопродолжение не запущено: "
+                : "Continuation did not start: ") + (e as Error).message,
+            ],
+            link.thread,
+          );
+        }
+        await unlink(path);
+      } catch {
+        await unlink(path).catch(() => {});
+      }
+    }
   }
   async function refresh(signal?: AbortSignal) {
     if (running) return running;
@@ -527,6 +720,10 @@ export async function createPlugin(
               "INSERT INTO journal(timestamp,level,thread,reason) VALUES(?,?,?,?)",
             ).run(Date.now(), "stopped", item.id, pendingStops.get(item.id));
             pendingStops.delete(item.id);
+            if (p.autoContinue)
+              await continueAtContext(item.id).catch((e) =>
+                bb.log.warn(String(e.message)),
+              );
             continue;
           }
           if (t.providerId !== "claude-code" && t.providerId !== "codex")
@@ -566,6 +763,10 @@ export async function createPlugin(
               item.id,
               info.decision.reasons.join("; "),
             );
+            if (confirmed && p.autoContinue)
+              await continueAtContext(item.id).catch((e) =>
+                bb.log.warn(String(e.message)),
+              );
           }
         } catch {
           bb.log.warn(
@@ -573,6 +774,7 @@ export async function createPlugin(
           );
         }
       }
+      await processContinuationRequests();
       await atomic(join(stateDirectory, "summary.json"), {
         instanceId,
         keyLabel: p.keyLabel,
@@ -609,6 +811,38 @@ export async function createPlugin(
       };
     const info = await threadDecision(ctx.thread.id, provider);
     if (info.decision.level === "stop") {
+      if (
+        p.autoContinue &&
+        p.contextStop > 0 &&
+        info.context !== null &&
+        info.context >= p.contextStop
+      ) {
+        try {
+          const existed = continuations.status(ctx.thread.id)?.target;
+          const target = await continueAtContext(
+            ctx.thread.id,
+            ctx.input.blocks,
+            ctx.requestedExecution,
+          );
+          return {
+            action: "reject",
+            message:
+              (p.language === "ru"
+                ? existed
+                  ? "Продолжение уже создано. Отправьте сообщение в нём: "
+                  : "Этот тред достиг порога контекста. Задача передана в новое продолжение: "
+                : "This thread reached its context threshold. The task was transferred to: ") +
+              "@thread:" +
+              target,
+          };
+        } catch (e) {
+          return {
+            action: "reject",
+            message: "Token Limiter: " + (e as Error).message,
+          };
+        }
+      }
+
       await notify(
         "dispatch:" + ctx.thread.id,
         "stop",
@@ -621,7 +855,7 @@ export async function createPlugin(
           "Token Limiter: " +
           info.decision.reasons.join("; ") +
           (p.language === "ru"
-            ? ". Откройте Token Limiter для настроек или сжатия контекста."
+            ? ". Порог достигнут в этом треде. Для контекста: /compact или «Продолжить в новом треде» в полосе Token Limiter. Для подписки: дождитесь сброса; новый тред лимит не обнулит."
             : ". Open Token Limiter to adjust settings or compact context."),
       };
     }
@@ -661,7 +895,36 @@ export async function createPlugin(
   bb.events.on("thread.created", ({ thread }) =>
     threadMeter.enqueue(thread.id),
   );
-  const dashboard = async () => {
+  const dashboard = async (filter: DetailFilter = emptyFilter) => {
+    const scope = callScope(filter, accounts.value);
+    const scopedAggregate = (since?: number) =>
+      db
+        .prepare(
+          `SELECT count(*) calls,coalesce(sum(input),0) input,coalesce(sum(write),0) write,coalesce(sum(read),0) read,coalesce(sum(output),0) output FROM calls c WHERE (${scope.where}) ${since ? "AND c.timestamp>=?" : ""}`,
+        )
+        .get(...scope.args, ...(since ? [since] : []));
+    const selectedAccount = accounts.value.find(
+      (a) => a.id === filter.accountId,
+    );
+    const unassignedScope = selectedAccount
+      ? callScope(
+          {
+            ...filter,
+            accountId: "unknown",
+            provider: selectedAccount.provider,
+          },
+          accounts.value,
+        )
+      : null;
+    const accountUnassigned = unassignedScope
+      ? (
+          db
+            .prepare(
+              `SELECT count(*) n FROM calls c WHERE ${unassignedScope.where}`,
+            )
+            .get(...unassignedScope.args) as { n: number }
+        ).n
+      : 0;
     let shared: unknown[] = [];
     try {
       const raw = await readFile(join(stateDirectory, "shared.json"), "utf8");
@@ -711,42 +974,99 @@ export async function createPlugin(
       codexScan,
       providers: db
         .prepare(
-          "SELECT provider,count(*) calls,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls WHERE timestamp>=? GROUP BY provider",
+          `SELECT provider,count(*) calls,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls c WHERE timestamp>=? AND (${scope.where}) GROUP BY provider`,
         )
-        .all(Date.now() - 86400000),
+        .all(Date.now() - 86400000, ...scope.args),
       history: db
         .prepare(
-          "SELECT provider,CAST(timestamp/3600000 AS INTEGER)*3600000 hour,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls WHERE timestamp>=? GROUP BY provider,hour ORDER BY hour",
+          `SELECT provider,CAST(timestamp/3600000 AS INTEGER)*3600000 hour,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls c WHERE timestamp>=? AND (${scope.where}) GROUP BY provider,hour ORDER BY hour`,
         )
-        .all(Date.now() - 7 * 86400000),
+        .all(Date.now() - 7 * 86400000, ...scope.args),
       scan: { ...scanState, lastScan },
       hookStatus,
-      threadStats: threadMeter.report(),
-      daily: daily(),
-      all: aggregate(),
+      filterOptions: {
+        threads: threadMeter.report().rows,
+        accounts: accounts.value,
+      },
+      filter,
+      accountUnassigned,
+      threadStats: threadMeter.report(scope),
+      daily: scopedAggregate(Date.now() - 86400000),
+      all: scopedAggregate(),
       models: db
         .prepare(
-          "SELECT model,count(*) calls,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls WHERE timestamp>=? GROUP BY model ORDER BY sum(output) DESC",
+          `SELECT model,count(*) calls,sum(input) input,sum(write) write,sum(read) read,sum(output) output FROM calls c WHERE timestamp>=? AND (${scope.where}) GROUP BY model ORDER BY sum(output) DESC`,
         )
-        .all(Date.now() - 86400000),
+        .all(Date.now() - 86400000, ...scope.args),
       sessions: db
         .prepare(
-          "SELECT session,provider, max(project) project,count(*) calls,sum(native) nativeCalls,sum(input) input,sum(write) write,sum(read) read,sum(output) output,max(timestamp) lastAt FROM calls WHERE timestamp>=? GROUP BY provider,session ORDER BY sum(input+write+read+output) DESC LIMIT 50",
+          `SELECT session,provider,account_id accountId,(SELECT thread FROM session_threads s WHERE s.session=c.session) threadId,max(project) project,count(*) calls,sum(native) nativeCalls,sum(input) input,sum(write) write,sum(read) read,sum(output) output,max(timestamp) lastAt FROM calls c WHERE timestamp>=? AND (${scope.where}) GROUP BY provider,session,account_id ORDER BY sum(input+write+read+output) DESC LIMIT 100`,
         )
-        .all(Date.now() - 86400000),
-      active: [...active.entries()].map(([threadId, v]) => ({
-        threadId,
-        ...v,
-      })),
+        .all(Date.now() - 86400000, ...scope.args),
+      active: [...active.entries()]
+        .filter(
+          ([id]) =>
+            !scope.scoped ||
+            !!db
+              .prepare(
+                `SELECT 1 FROM calls c JOIN session_threads l ON c.session=l.session WHERE l.thread=? AND (${scope.where}) LIMIT 1`,
+              )
+              .get(id, ...scope.args),
+        )
+        .map(([threadId, v]) => ({
+          threadId,
+          ...v,
+        })),
       journal: db
-        .prepare("SELECT * FROM journal ORDER BY id DESC LIMIT 50")
-        .all(),
-      shared,
+        .prepare(
+          `SELECT j.* FROM journal j WHERE (? IS NULL OR j.thread=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM session_threads s JOIN calls c ON c.session=s.session WHERE s.thread=j.thread AND (${scope.where}))) ORDER BY id DESC LIMIT 100`,
+        )
+        .all(
+          filter.threadId,
+          filter.threadId,
+          filter.accountId || filter.provider,
+          ...scope.args,
+        ),
+      shared: scope.scoped ? [] : shared,
       now: Date.now(),
     };
   };
   bb.rpc.register(rpcContract, {
     dashboard: () => dashboard(),
+    details: (filter) => dashboard(filter),
+    continueThread: async ({ threadId }) => ({
+      threadId: await continueAtContext(threadId, undefined, undefined, true),
+    }),
+    threadProgress: async ({ threadId }) => {
+      const t = await bb.sdk.threads.get({ threadId });
+      if (!["claude-code", "codex"].includes(t.providerId)) return null;
+      const info = await threadDecision(threadId, t.providerId);
+      const calls = info.session
+        ? aggregate("WHERE session=?", [info.session]).calls
+        : 0;
+      const day = total(
+        aggregate("WHERE timestamp>=? AND provider=?", [
+          Date.now() - 86400000,
+          t.providerId,
+        ]),
+      );
+      return {
+        threadId,
+        provider: t.providerId,
+        language: p.language,
+        enabled: p.enabled,
+        enforce: p.enforce && (t.providerId !== "codex" || p.codexEnforce),
+        continuation: continuations.status(threadId) || null,
+        limits: limitProgress(
+          p,
+          info.context,
+          calls,
+          day,
+          providerQuota(t.providerId),
+        ),
+        decision: info.decision,
+      };
+    },
     footer: () => ({
       policy: { language: p.language },
       accounts: accounts.value,
