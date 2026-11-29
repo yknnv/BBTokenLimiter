@@ -580,7 +580,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
             className="tl-card tl-detail-filters"
             style={{ marginBottom: 18 }}
           >
-            <div className="tl-toolbar" style={{ marginBottom: 0 }}>
+            <div className="tl-filter-grid">
               <label className="tl-field">
                 <span>{t("Thread", "Тред")}</span>
                 <select
