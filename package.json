@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-token-limiter",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "type": "module",
   "engines": {
     "bb": ">=0.50.1",
@@ -79,7 +79,9 @@
     "*.tsx",
     "assets",
     "README.ru.md",
-    "screenshots"
+    "screenshots",
+    "quota-scope.cjs",
+    "quota-scope.d.cts"
   ],
   "author": "Iurii Kononov",
   "keywords": [

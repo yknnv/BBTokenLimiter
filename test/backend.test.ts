@@ -353,7 +353,7 @@ test("automatic context continuation transfers the pending task once and never b
       },
       requestedExecution: {
         providerId: "claude-code",
-        model: "test-model",
+        model: "claude-fable-5-2",
         permissionMode: "accept-edits",
       },
     });
@@ -365,7 +365,7 @@ test("automatic context continuation transfers the pending task once and never b
     const args = spawnedArgs;
     assert.equal(args.parentThreadId, "thr_parent");
     assert.equal(args.permissionMode, "accept-edits");
-    assert.equal(args.model, "test-model");
+    assert.equal(args.model, "claude-fable-5-2");
     assert.equal(args.sourceThreadId, undefined);
     assert.ok(
       args.input.some(
@@ -672,6 +672,116 @@ test("automatic compaction queues the original dispatch, deduplicates and cannot
     );
     assert.equal(blocked.action, "reject");
     assert.match(blocked.message, /subscription|подписк/i);
+  } finally {
+    await harness.lifecycle.dispose();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("model quota gates dispatch and stops only matching active threads; common caps still block every model", async () => {
+  const home = await mkdtemp(join(tmpdir(), "limiter-fable-"));
+  const stopped: string[] = [];
+  let globalPercent = 10;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "token-limiter",
+    sdk: {
+      threads: {
+        get: async ({ threadId }: any) =>
+          makeThreadResponse({
+            id: threadId,
+            providerId: "claude-code",
+            status: stopped.includes(threadId) ? "idle" : "active",
+          }),
+        listRunning: async () =>
+          ["thr_fable", "thr_opus"].map((id) => ({ id, hostId: null })),
+        defaultExecutionOptions: async ({ threadId }: any) => ({
+          model:
+            threadId === "thr_fable" ? "claude-fable-5-2" : "claude-opus-5-5",
+          permissionMode: "auto",
+          reasoningLevel: "high",
+          serviceTier: "default",
+          source: "client/turn/start",
+        }),
+        context: async () => ({ usage: { usedTokens: 1000 } }),
+        stop: async ({ threadId }: any) => {
+          stopped.push(threadId);
+          return { ok: true };
+        },
+      },
+      plugins: {
+        experimental_discoverRpc: async () => [{ pluginId: "claude-code" }],
+        callRpc: async (a: any) =>
+          a.method.endsWith("listResources")
+            ? {
+                resources: [
+                  {
+                    id: "only",
+                    providerId: "claude-code",
+                    label: "test",
+                    scope: { kind: "host" },
+                  },
+                ],
+              }
+            : a.method.endsWith("getResource")
+              ? {
+                  observedAt: Date.now(),
+                  usage: {
+                    status: "ok",
+                    windows: [
+                      {
+                        id: "five",
+                        kind: "five-hour",
+                        label: "5-hour",
+                        usedPercent: globalPercent,
+                        resetsAt: null,
+                      },
+                      {
+                        id: "weekly-fable",
+                        kind: "weekly",
+                        label: "Weekly",
+                        model: "fable",
+                        usedPercent: 100,
+                        resetsAt: null,
+                      },
+                    ],
+                  },
+                }
+              : { ok: true, channels: [] },
+      },
+    },
+  });
+  try {
+    await createPlugin(bb, { home, skipHookInstall: true });
+    await harness.behavior.callRpc("refresh", null);
+    assert.deepEqual(stopped, ["thr_fable"]);
+    const hook = harness.registrations.hooks["message.dispatch"];
+    const dispatch = (model: string | null) =>
+      hook(
+        makeMessageDispatchHookContext({
+          thread: { id: "thr_fable", providerId: "claude-code" },
+          requestedExecution: { providerId: "claude-code", model },
+        }),
+      );
+    assert.equal((await dispatch("claude-fable-5-2")).action, "reject");
+    assert.equal((await dispatch("claude-opus-5-5")).action, "proceed");
+    assert.equal((await dispatch("auto")).action, "proceed");
+    const progress = await harness.behavior.callRpc("threadProgress", {
+      threadId: "thr_opus",
+    });
+    assert.ok(!progress.limits.some((l: any) => l.id === "quota:Weekly"));
+    const { readFile } = await import("node:fs/promises");
+    const policy = JSON.parse(
+      await readFile(
+        join(home, ".local/share/bb-token-limiter/policy.json"),
+        "utf8",
+      ),
+    );
+    assert.deepEqual(policy.stopReasons, []);
+    assert.equal(policy.modelStopReasons[0].model, "fable");
+    globalPercent = 100;
+    await harness.behavior.callRpc("refresh", null);
+    assert.equal((await dispatch("claude-opus-5-5")).action, "reject");
+    assert.ok(stopped.includes("thr_opus"));
   } finally {
     await harness.lifecycle.dispose();
     await rm(home, { recursive: true, force: true });

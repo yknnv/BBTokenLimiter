@@ -1682,8 +1682,8 @@ function help(lang: Lang) {
     [
       t("Subscription windows and reset time", "Окна подписки и время сброса"),
       t(
-        "The 5-hour and weekly meters show actual provider usage. Each window has its own reset time, shown in your device time zone. Windows are not added together. Unknown is not 0%. Measurements older than 5 minutes do not trigger quota stops. Refresh uses the provider cache and respects its rate limits.",
-        "Полосы на 5 часов и неделю показывают расход провайдера. У каждого окна своё время сброса, показанное в часовом поясе устройства. Окна не складываются. Нет данных — не 0%. Данные старше 5 минут не вызывают остановку по подписке. Обновление использует кэш провайдера и соблюдает ограничения частоты.",
+        "The 5-hour and weekly meters show actual provider usage. Each window has its own reset time, shown in your device time zone. Windows are not added together. Model-specific windows only apply to matching thread models; unknown models do not inherit another model’s quota. Unknown is not 0%. Measurements older than 5 minutes do not trigger quota stops. Refresh uses the provider cache and respects its rate limits.",
+        "Полосы на 5 часов и неделю показывают расход провайдера. У каждого окна своё время сброса, показанное в часовом поясе устройства. Окна не складываются. Окно отдельной модели применяется только к тредам этой модели; неизвестная модель не наследует чужой лимит. Нет данных — не 0%. Данные старше 5 минут не вызывают остановку по подписке. Обновление использует кэш провайдера и соблюдает ограничения частоты.",
       ),
     ],
     [

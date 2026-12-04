@@ -48,7 +48,13 @@ export const defaults: Policy = {
   dailyStop: 0,
   sessionCallsStop: 0,
 };
-export type Window = { name: string; percent: number; resetsAt: string | null };
+export type Window = {
+  id?: string;
+  model?: string | null;
+  name: string;
+  percent: number;
+  resetsAt: string | null;
+};
 export type Quota = { checkedAt: number; windows: Window[]; status: string };
 export type Decision = { level: "ok" | "warn" | "stop"; reasons: string[] };
 export function decide(

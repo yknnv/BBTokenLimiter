@@ -2,6 +2,22 @@
 const fs = require("node:fs"),
   path = require("node:path"),
   os = require("node:os");
+const { modelMatches } = require("./quota-scope.cjs");
+function modelFromTail(text) {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const r = JSON.parse(lines[i]);
+      if (
+        r.type === "assistant" &&
+        typeof r.message?.model === "string" &&
+        r.message.model !== "<synthetic>"
+      )
+        return r.message.model;
+    } catch {}
+  }
+  return null;
+}
 function contextFromTail(text) {
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -33,6 +49,7 @@ function run(input, policy, now = Date.now()) {
   const ru = policy.language === "ru";
   const reasons = [...(policy.stopReasons || [])];
   let context = null;
+  let model = typeof input.model === "string" ? input.model : null;
   try {
     const file = fs.realpathSync(input.transcript_path);
     const root = fs.realpathSync(policy.transcriptRoot);
@@ -42,12 +59,19 @@ function run(input, policy, now = Date.now()) {
         const size = fs.fstatSync(fd).size;
         const buf = Buffer.alloc(Math.min(size, 4 * 1024 * 1024));
         fs.readSync(fd, buf, 0, buf.length, Math.max(0, size - buf.length));
-        context = contextFromTail(buf.toString("utf8"));
+        const text = buf.toString("utf8");
+        context = contextFromTail(text);
+        // Prompt-submit may select a new model: a previous assistant message
+        // is not authoritative. BB dispatch handles that request's model quota.
+        if (!model && input.hook_event_name !== "UserPromptSubmit")
+          model = modelFromTail(text);
       } finally {
         fs.closeSync(fd);
       }
     }
   } catch {}
+  for (const limit of policy.modelStopReasons || [])
+    if (modelMatches(limit.model, model)) reasons.push(...limit.reasons);
   if (
     !(
       input.hook_event_name === "UserPromptSubmit" &&
@@ -90,7 +114,7 @@ function run(input, policy, now = Date.now()) {
           context >= policy.contextStop,
       };
 }
-module.exports = { run, contextFromTail };
+module.exports = { run, contextFromTail, modelFromTail };
 if (require.main === module) {
   try {
     let text = fs.readFileSync(0, "utf8");

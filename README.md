@@ -107,6 +107,8 @@ python3 scripts/aggregate.py --output /path/to/admin/shared.json \
 
 `node scripts/aggregate.mjs` is equivalent. Schedule outside BB if needed. Only sanitized instance labels, counters and subscription windows are shared: no emails, sessions, paths, thread titles, prompts, credentials or chats. Other users' home directories need not be mounted into the administrator's container. These summaries are shown as **Connected BB instances**, separate from provider accounts. Thresholds are local, not centrally locked organizational policy.
 
+Model-specific subscription windows (including Fable) apply only to threads using that model family. The dispatched model takes priority over previous session history; active-thread checks use BB execution options, then context/session metadata. Unknown models do not inherit another model’s quota. Account-wide 5-hour/weekly windows and local budgets still apply to every affected thread. The native Claude hook scopes model quotas too; prompt-submit never guesses the selected model from a previous assistant response.
+
 ## Context scope, compaction and subscription capacity
 
 - **Context: per thread.** Warning and stop token values are checked separately for each conversation. The thread meter is relative to your configured stop threshold, not the model’s maximum context window.

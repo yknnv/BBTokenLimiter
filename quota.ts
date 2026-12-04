@@ -61,6 +61,7 @@ export async function readQuota(credentialsPath: string): Promise<Quota> {
           v.utilization <= 100,
       )
       .map(([k, v]) => ({
+        id: k,
         name: names[k] || k,
         percent: v.utilization as number,
         resetsAt:

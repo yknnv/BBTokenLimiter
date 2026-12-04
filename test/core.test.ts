@@ -318,3 +318,59 @@ test("quota cache preserves the provider timestamp and backs off on rate limits"
   assert.equal(recovered.failures, 0);
   assert.equal(recovered.nextAttemptAt, 520000);
 });
+
+test("native hooks never apply exhausted Fable quota to Opus or unknown prompt models", async () => {
+  const root = await mkdtemp(join(tmpdir(), "limiter-model-hook-"));
+  const file = join(root, "log.jsonl");
+  const policy = {
+    enabled: true,
+    enforce: true,
+    updatedAt: Date.now(),
+    transcriptRoot: root,
+    contextStop: 0,
+    stopReasons: [],
+    modelStopReasons: [{ model: "fable", reasons: ["Fable quota exhausted"] }],
+    sessionCallsStop: 0,
+  };
+  try {
+    for (const model of ["claude-opus-5-5", "claude-fable-5-2"]) {
+      await writeFile(
+        file,
+        JSON.stringify({
+          type: "assistant",
+          message: { model, usage: { input_tokens: 10 } },
+        }) + "\n",
+      );
+      const input = { transcript_path: file, hook_event_name: "PostToolUse" };
+      assert.equal(
+        run(input, policy)?.continue === false,
+        model.includes("fable"),
+      );
+      // A previous Fable response cannot block a new prompt switching to Opus.
+      assert.equal(
+        run({ ...input, hook_event_name: "UserPromptSubmit" }, policy),
+        null,
+      );
+      assert.equal(
+        run(
+          { ...input, hook_event_name: "UserPromptSubmit", model: "opus" },
+          policy,
+        ),
+        null,
+      );
+      assert.equal(
+        run(
+          { ...input, hook_event_name: "UserPromptSubmit", model: "fable" },
+          policy,
+        )?.decision,
+        "block",
+      );
+      assert.equal(
+        run(input, { ...policy, stopReasons: ["Account limit"] })?.continue,
+        false,
+      );
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

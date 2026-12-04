@@ -1,7 +1,7 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import {
   mkdir,
   readFile,
@@ -17,7 +17,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { callScope, emptyFilter, type DetailFilter } from "./detail-scope";
 import { limitProgress } from "./progress";
 import { Continuations, continuationFailure } from "./continuation";
-import { Accounts } from "./accounts";
+import { filterQuota, windowScope } from "./quota-scope.cjs";
+import { Accounts, type Account } from "./accounts";
 import {
   canonicalProvider,
   isSupported,
@@ -40,6 +41,20 @@ import {
 } from "./domain";
 import { readQuota, advanceQuotaCache, type QuotaCache } from "./quota";
 
+function quotaWindow(w: Account["windows"][number]) {
+  const scope = windowScope({ ...w, name: w.label, percent: w.usedPercent });
+  const detail =
+    scope && !w.label.toLowerCase().includes(scope.toLowerCase())
+      ? " · " + scope[0].toUpperCase() + scope.slice(1)
+      : "";
+  return {
+    id: w.id,
+    model: w.model,
+    name: w.label + detail,
+    percent: w.usedPercent,
+    resetsAt: w.resetsAt,
+  };
+}
 const number = z.number().int().min(0).max(1e12);
 const policySchema = z
   .object({
@@ -396,17 +411,35 @@ export async function createPlugin(
       );
     }
   }
-  async function threadDecision(id: string, provider = "claude-code") {
+  async function threadDecision(
+    id: string,
+    provider = "claude-code",
+    requestedModel?: string | null,
+  ) {
     provider = canonicalProvider(provider);
     const state = await bb.sdk.threads.context({ threadId: id });
     const session = state.usage?.snapshot?.providerSessionId || null;
     let context = state.usage?.usedTokens ?? null;
+    let model =
+      typeof requestedModel === "string" && requestedModel.trim()
+        ? requestedModel
+        : null;
+    if (!model) {
+      try {
+        model =
+          (await bb.sdk.threads.defaultExecutionOptions({ threadId: id }))
+            ?.model || null;
+      } catch {}
+      model ||= state.usage?.snapshot?.model || null;
+    }
     if (session) {
       const latest = db
         .prepare(
-          "SELECT input+write+read+output tokens,timestamp FROM calls WHERE session=? AND native=0 ORDER BY timestamp DESC LIMIT 1",
+          "SELECT input+write+read+output tokens,timestamp,model FROM calls WHERE session=? AND native=0 ORDER BY timestamp DESC LIMIT 1",
         )
-        .get(session) as { tokens: number; timestamp: number } | undefined;
+        .get(session) as
+        { tokens: number; timestamp: number; model: string } | undefined;
+      model ||= latest?.model || null;
       if (
         latest &&
         latest.timestamp >
@@ -418,6 +451,8 @@ export async function createPlugin(
     return {
       context,
       session,
+      model,
+      scopedQuota: filterQuota(providerQuota(provider), model),
       decision: decide(
         p,
         context,
@@ -428,7 +463,7 @@ export async function createPlugin(
           ]),
         ),
         calls,
-        providerQuota(provider),
+        filterQuota(providerQuota(provider), model),
       ),
     };
   }
@@ -443,11 +478,7 @@ export async function createPlugin(
     return {
       checkedAt: a.observedAt || 0,
       status: a.status,
-      windows: a.windows.map((w) => ({
-        name: w.label,
-        percent: w.usedPercent,
-        resetsAt: w.resetsAt,
-      })),
+      windows: a.windows.map(quotaWindow),
     };
   }
   async function guardNonContext(id: string) {
@@ -468,7 +499,7 @@ export async function createPlugin(
         ]),
       ),
       calls,
-      providerQuota(provider),
+      info.scopedQuota,
     );
     if (other.level === "stop")
       throw new Error(
@@ -486,7 +517,7 @@ export async function createPlugin(
   ) {
     if (policyError) throw new Error(policyError);
     const t = await bb.sdk.threads.get({ threadId: id });
-    const info = await threadDecision(id, t.providerId);
+    const info = await threadDecision(id, t.providerId, execution?.model);
     if (!p.contextStop || info.context === null || info.context < p.contextStop)
       throw new Error(
         p.language === "ru"
@@ -506,7 +537,7 @@ export async function createPlugin(
         ]),
       ),
       calls,
-      providerQuota(t.providerId),
+      info.scopedQuota,
     );
     if (other.level === "stop")
       throw new Error(
@@ -565,7 +596,7 @@ export async function createPlugin(
         ]),
       ),
       0,
-      quota,
+      filterQuota(quota, null),
     );
     const sessionCalls = Object.fromEntries(
       (
@@ -586,6 +617,14 @@ export async function createPlugin(
       sessionCalls,
       stopReasons:
         accountDecision.level === "stop" ? accountDecision.reasons : [],
+      modelStopReasons: quota.windows.flatMap((w) => {
+        const model = windowScope(w);
+        if (!model) return [];
+        const decision = decide(p, null, 0, 0, { ...quota, windows: [w] });
+        return decision.level === "stop"
+          ? [{ model, reasons: decision.reasons }]
+          : [];
+      }),
       transcriptRoot,
     });
   }
@@ -595,11 +634,15 @@ export async function createPlugin(
     // import.meta.url can point at dist/server.js after a managed install.
     let source = fileURLToPath(new URL("./hook.cjs", import.meta.url));
     try {
-      await copyFile(source, destination);
+      await readFile(source);
     } catch {
       source = fileURLToPath(new URL("../hook.cjs", import.meta.url));
-      await copyFile(source, destination);
     }
+    await copyFile(
+      join(dirname(source), "quota-scope.cjs"),
+      join(stateDirectory, "quota-scope.cjs"),
+    );
+    await copyFile(source, destination);
     const path = join(configDir(), "settings.json");
     await mkdir(configDir(), { recursive: true, mode: 0o700 });
     let cfg: Record<string, any> = {};
@@ -753,11 +796,7 @@ export async function createPlugin(
         quota = {
           checkedAt: a.status === "ok" ? a.observedAt || 0 : 0,
           status: a.status,
-          windows: a.windows.map((w) => ({
-            name: w.label,
-            percent: w.usedPercent,
-            resetsAt: w.resetsAt,
-          })),
+          windows: a.windows.map(quotaWindow),
         };
       }
       if (disposed || signal?.aborted) return;
@@ -925,7 +964,11 @@ export async function createPlugin(
           (p.language === "ru" ? "исправьте настройки: " : "fix settings: ") +
           policyError,
       };
-    const info = await threadDecision(ctx.thread.id, provider);
+    const info = await threadDecision(
+      ctx.thread.id,
+      provider,
+      ctx.requestedExecution.model,
+    );
     if (info.decision.level === "stop") {
       if (
         p.autoCompact &&
@@ -1206,6 +1249,7 @@ export async function createPlugin(
       return {
         threadId,
         provider: t.providerId,
+        model: info.model,
         language: p.language,
         enabled: p.enabled,
         enforce: enforcementFor(p, t.providerId),
@@ -1217,13 +1261,7 @@ export async function createPlugin(
           ),
         compaction: compactions.status(threadId) || null,
         continuation: continuations.status(threadId) || null,
-        limits: limitProgress(
-          p,
-          info.context,
-          calls,
-          day,
-          providerQuota(t.providerId),
-        ),
+        limits: limitProgress(p, info.context, calls, day, info.scopedQuota),
         decision: info.decision,
       };
     },
