@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { Quota } from "./domain";
+import { modelFamily, type Quota } from "./domain";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -60,15 +60,25 @@ export async function readQuota(credentialsPath: string): Promise<Quota> {
           v.utilization >= 0 &&
           v.utilization <= 100,
       )
-      .map(([k, v]) => ({
-        name: names[k] || k,
-        percent: v.utilization as number,
-        resetsAt:
-          typeof v.resets_at === "string" &&
-          Number.isFinite(Date.parse(v.resets_at))
-            ? v.resets_at
-            : null,
-      }));
+      .map(([k, v]) => {
+        // seven_day_fable / seven_day_opus / ... limit only one model family.
+        const family = /^(five_hour|seven_day)_(fable|opus|sonnet|haiku)$/.exec(
+          k,
+        );
+        const model = family ? modelFamily(family[2]) : null;
+        return {
+          name: family
+            ? `${names[family[1]]} · ${family[2][0].toUpperCase()}${family[2].slice(1)}`
+            : names[k] || k,
+          model,
+          percent: v.utilization as number,
+          resetsAt:
+            typeof v.resets_at === "string" &&
+            Number.isFinite(Date.parse(v.resets_at))
+              ? v.resets_at
+              : null,
+        };
+      });
     return {
       checkedAt,
       windows,

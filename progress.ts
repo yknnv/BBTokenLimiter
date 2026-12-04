@@ -1,4 +1,10 @@
-import type { Policy, Quota } from "./domain";
+import {
+  quotaThresholds,
+  windowApplies,
+  type DecisionScope,
+  type Policy,
+  type Quota,
+} from "./domain";
 export type LimitProgress = {
   id: string;
   label: string;
@@ -15,6 +21,7 @@ export function limitProgress(
   daily: number,
   quota: Quota,
   now = Date.now(),
+  scope: DecisionScope = {},
 ): LimitProgress[] {
   const result: LimitProgress[] = [];
   const add = (
@@ -62,13 +69,16 @@ export function limitProgress(
   );
   if (now - quota.checkedAt < 300000)
     for (const w of quota.windows)
-      if (!w.resetsAt || Date.parse(w.resetsAt) > now)
+      if (
+        (!w.resetsAt || Date.parse(w.resetsAt) > now) &&
+        windowApplies(w, scope.model)
+      )
         add(
           "quota:" + w.name,
           w.name,
           w.percent,
-          p.quotaStop,
-          p.quotaWarn,
+          quotaThresholds(p, w).stop,
+          quotaThresholds(p, w).warn,
           "account",
         );
   return result;

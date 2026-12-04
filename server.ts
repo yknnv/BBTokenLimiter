@@ -33,10 +33,12 @@ import { ThreadMeter } from "./thread-meter";
 import {
   defaults,
   decide,
+  modelFamily,
   total,
   validatePolicy,
   type Policy,
   type Quota,
+  type DecisionScope,
 } from "./domain";
 import { readQuota, advanceQuotaCache, type QuotaCache } from "./quota";
 
@@ -59,6 +61,8 @@ const policySchema = z
     contextStop: number,
     quotaWarn: number.max(100),
     quotaStop: number.max(100),
+    modelQuotaWarn: number.max(100),
+    modelQuotaStop: number.max(100),
     dailyWarn: number,
     dailyStop: number,
     sessionCallsStop: number,
@@ -82,7 +86,45 @@ const filterSchema = z
     includeUnattributed: z.boolean(),
   })
   .strict();
+const concurrencyLimit = z.number().int().min(0).max(10000);
+const concurrencyInput = z
+  .object({
+    globalLimit: concurrencyLimit.nullable(),
+    hostOverrides: z
+      .array(
+        z
+          .object({
+            hostId: z.string().min(1).max(256),
+            limit: concurrencyLimit,
+          })
+          .strict(),
+      )
+      .max(256),
+  })
+  .strict();
+const concurrencyConfiguration = concurrencyInput.extend({
+  hosts: z.array(
+    z
+      .object({
+        id: z.string(),
+        name: z.string(),
+        status: z.string(),
+        availableParallelism: z.number().nullable(),
+        automaticLimit: z.number(),
+        effectiveLimit: z.number(),
+        override: z.number().nullable(),
+      })
+      .passthrough(),
+  ),
+});
+const concurrencyState = z.object({
+  available: z.boolean(),
+  running: z.number(),
+  configuration: concurrencyConfiguration.nullable(),
+});
 export const rpcContract = defineRpcContract({
+  concurrency: { input: z.null(), output: concurrencyState },
+  setConcurrency: { input: concurrencyInput, output: concurrencyState },
   details: { input: filterSchema, output: z.any() },
   continueThread: {
     input: z.object({ threadId: z.string().regex(/^thr_[a-z0-9]+$/) }),
@@ -99,6 +141,15 @@ export const rpcContract = defineRpcContract({
   compact: {
     input: z.object({ threadId: z.string().regex(/^thr_[a-z0-9]+$/) }).strict(),
     output: z.object({ ok: z.boolean() }),
+  },
+  ignoreQuota: {
+    input: z
+      .object({
+        threadId: z.string().regex(/^thr_[a-z0-9]+$/),
+        ignore: z.boolean(),
+      })
+      .strict(),
+    output: z.object({ ok: z.boolean(), until: z.number().nullable() }),
   },
 });
 async function atomic(path: string, value: unknown) {
@@ -217,6 +268,20 @@ export async function createPlugin(
       ...descriptor("Подписка: остановка, % (0 — выкл.)", defaults.quotaStop),
       experimental_schema: number.max(100),
     },
+    modelQuotaWarn: {
+      ...descriptor(
+        "Окна отдельных моделей (Fable и др.): предупреждение, % (0 — выкл.)",
+        defaults.modelQuotaWarn,
+      ),
+      experimental_schema: number.max(100),
+    },
+    modelQuotaStop: {
+      ...descriptor(
+        "Окна отдельных моделей (Fable и др.): остановка, % (0 — выкл.)",
+        defaults.modelQuotaStop,
+      ),
+      experimental_schema: number.max(100),
+    },
     dailyWarn: descriptor("Токены за 24 часа: предупреждение (0 — выкл.)", 0),
     dailyStop: descriptor("Токены за 24 часа: остановка (0 — выкл.)", 0),
     sessionCallsStop: descriptor(
@@ -293,6 +358,16 @@ export async function createPlugin(
       failures: 0,
     };
   let quota: Quota = quotaCache.value;
+  /** Per-thread "ignore this subscription window until it resets" choices. */
+  type QuotaOverride = { threadId: string; key: string; until: number };
+  let overrides: QuotaOverride[] =
+    (await bb.storage.kv.get<QuotaOverride[]>("quota-overrides")) || [];
+  const liveOverrides = (now = Date.now()) =>
+    (overrides = overrides.filter((o) => o.until > now));
+  const ignoredFor = (threadId: string) =>
+    liveOverrides()
+      .filter((o) => o.threadId === threadId)
+      .map((o) => o.key);
   const quotaJitter =
     parseInt(instanceId.replace(/-/g, "").slice(0, 4), 16) % 45000;
   let scanState = { pending: true, failed: 0, files: 0 };
@@ -396,7 +471,11 @@ export async function createPlugin(
       );
     }
   }
-  async function threadDecision(id: string, provider = "claude-code") {
+  async function threadDecision(
+    id: string,
+    provider = "claude-code",
+    requestedModel: string | null = null,
+  ) {
     provider = canonicalProvider(provider);
     const state = await bb.sdk.threads.context({ threadId: id });
     const session = state.usage?.snapshot?.providerSessionId || null;
@@ -415,9 +494,22 @@ export async function createPlugin(
         context = latest.tokens;
     }
     const calls = session ? aggregate("WHERE session=?", [session]).calls : 0;
+    // The provider snapshot may lack a session id; the indexed thread↔session link still knows the model.
+    const lastModel = (
+      db
+        .prepare(
+          "SELECT model FROM calls WHERE native=0 AND (session=? OR session IN (SELECT session FROM session_threads WHERE thread=?)) ORDER BY timestamp DESC LIMIT 1",
+        )
+        .get(session, id) as { model: string } | undefined
+    )?.model;
+    const scope: DecisionScope = {
+      model: modelFamily(requestedModel || lastModel),
+      ignored: ignoredFor(id),
+    };
     return {
       context,
       session,
+      scope,
       decision: decide(
         p,
         context,
@@ -429,6 +521,8 @@ export async function createPlugin(
         ),
         calls,
         providerQuota(provider),
+        Date.now(),
+        scope,
       ),
     };
   }
@@ -443,11 +537,17 @@ export async function createPlugin(
     return {
       checkedAt: a.observedAt || 0,
       status: a.status,
-      windows: a.windows.map((w) => ({
-        name: w.label,
-        percent: w.usedPercent,
-        resetsAt: w.resetsAt,
-      })),
+      windows: a.windows.map(accountWindow),
+    };
+  }
+  function accountWindow(
+    w: (typeof accounts.value)[number]["windows"][number],
+  ) {
+    return {
+      name: w.label,
+      percent: w.usedPercent,
+      resetsAt: w.resetsAt,
+      model: w.model ? modelFamily(w.model) : null,
     };
   }
   async function guardNonContext(id: string) {
@@ -469,6 +569,8 @@ export async function createPlugin(
       ),
       calls,
       providerQuota(provider),
+      Date.now(),
+      info.scope,
     );
     if (other.level === "stop")
       throw new Error(
@@ -507,6 +609,8 @@ export async function createPlugin(
       ),
       calls,
       providerQuota(t.providerId),
+      Date.now(),
+      info.scope,
     );
     if (other.level === "stop")
       throw new Error(
@@ -556,6 +660,8 @@ export async function createPlugin(
     return target;
   }
   async function writePolicy() {
+    // Subscription windows are evaluated per session by the hook: model windows
+    // need the session's model and a thread may ignore a window until it resets.
     const accountDecision = decide(
       p,
       null,
@@ -565,8 +671,17 @@ export async function createPlugin(
         ]),
       ),
       0,
-      quota,
+      { checkedAt: 0, windows: [], status: "evaluated separately" },
     );
+    const quotaStops =
+      decide({ ...p, dailyWarn: 0, dailyStop: 0 }, null, 0, 0, quota)
+        .quotaStops || [];
+    const ignoredSessions: Record<string, string[]> = {};
+    for (const o of liveOverrides())
+      for (const r of db
+        .prepare("SELECT session FROM session_threads WHERE thread=?")
+        .all(o.threadId) as { session: string }[])
+        (ignoredSessions[r.session] ||= []).push(o.key);
     const sessionCalls = Object.fromEntries(
       (
         db
@@ -586,6 +701,12 @@ export async function createPlugin(
       sessionCalls,
       stopReasons:
         accountDecision.level === "stop" ? accountDecision.reasons : [],
+      quotaStops: quotaStops.map((q) => ({
+        key: q.key,
+        model: q.model,
+        reason: q.reason,
+      })),
+      ignoredSessions,
       transcriptRoot,
     });
   }
@@ -753,11 +874,7 @@ export async function createPlugin(
         quota = {
           checkedAt: a.status === "ok" ? a.observedAt || 0 : 0,
           status: a.status,
-          windows: a.windows.map((w) => ({
-            name: w.label,
-            percent: w.usedPercent,
-            resetsAt: w.resetsAt,
-          })),
+          windows: a.windows.map(accountWindow),
         };
       }
       if (disposed || signal?.aborted) return;
@@ -925,7 +1042,11 @@ export async function createPlugin(
           (p.language === "ru" ? "исправьте настройки: " : "fix settings: ") +
           policyError,
       };
-    const info = await threadDecision(ctx.thread.id, provider);
+    const info = await threadDecision(
+      ctx.thread.id,
+      provider,
+      ctx.requestedExecution.model,
+    );
     if (info.decision.level === "stop") {
       if (
         p.autoCompact &&
@@ -995,8 +1116,11 @@ export async function createPlugin(
           "Token Limiter: " +
           info.decision.reasons.join("; ") +
           (p.language === "ru"
-            ? ". Порог достигнут в этом треде. Для контекста: /compact или «Продолжить в новом треде» в полосе Token Limiter. Для подписки: дождитесь сброса; новый тред лимит не обнулит."
-            : ". Open Token Limiter to adjust settings or compact context."),
+            ? ". Порог достигнут в этом треде. Для контекста: /compact или «Продолжить в новом треде» в полосе Token Limiter. Для подписки: дождитесь сброса (новый тред лимит не обнулит) или нажмите «Игнорировать до сброса» в полосе Token Limiter."
+            : ". Open Token Limiter to adjust settings or compact context." +
+              (info.decision.quotaStops?.length
+                ? " For a subscription window, use “Ignore until reset” in the Token Limiter bar of this thread."
+                : "")),
       };
     }
     return { action: "proceed" };
@@ -1184,7 +1308,35 @@ export async function createPlugin(
       now: Date.now(),
     };
   };
+  /** Thread concurrency is owned by BB's built-in concurrency-limit plugin; this is only a remote control. */
+  async function concurrency(): Promise<z.infer<typeof concurrencyState>> {
+    const running = await bb.sdk.threads
+      .listRunning()
+      .then((l) => l.length)
+      .catch(() => 0);
+    try {
+      const configuration = await bb.sdk.plugins.callRpc({
+        pluginId: "concurrency-limit",
+        method: "getConfiguration",
+        input: null,
+        outputSchema: concurrencyConfiguration,
+      });
+      return { available: true, running, configuration };
+    } catch {
+      return { available: false, running, configuration: null };
+    }
+  }
   bb.rpc.register(rpcContract, {
+    concurrency,
+    setConcurrency: async (input) => {
+      await bb.sdk.plugins.callRpc({
+        pluginId: "concurrency-limit",
+        method: "setConfiguration",
+        input,
+        outputSchema: concurrencyConfiguration,
+      });
+      return concurrency();
+    },
     dashboard: () => dashboard(),
     details: (filter) => dashboard(filter),
     continueThread: async ({ threadId }) => ({
@@ -1223,8 +1375,17 @@ export async function createPlugin(
           calls,
           day,
           providerQuota(t.providerId),
+          Date.now(),
+          info.scope,
         ),
         decision: info.decision,
+        model: info.scope.model || null,
+        ignorable: (info.decision.quotaStops || []).filter(
+          (q) => q.resetsAt && Date.parse(q.resetsAt) > Date.now(),
+        ),
+        ignored: liveOverrides()
+          .filter((o) => o.threadId === threadId)
+          .map((o) => ({ key: o.key, until: o.until })),
       };
     },
     footer: () => ({
@@ -1240,6 +1401,53 @@ export async function createPlugin(
       await accounts.refresh(true);
       await refresh();
       return { ok: true };
+    },
+    ignoreQuota: async ({ threadId, ignore }) => {
+      const t = await bb.sdk.threads.get({ threadId });
+      if (!ignore) {
+        overrides = liveOverrides().filter((o) => o.threadId !== threadId);
+      } else {
+        const info = await threadDecision(threadId, t.providerId);
+        const now = Date.now();
+        const add = (info.decision.quotaStops || [])
+          .map((q) => ({
+            threadId,
+            key: q.key,
+            until: q.resetsAt ? Date.parse(q.resetsAt) : NaN,
+          }))
+          .filter((o) => Number.isFinite(o.until) && o.until > now);
+        if (!add.length)
+          throw new Error(
+            p.language === "ru"
+              ? "Нет окна подписки с известным временем сброса, которое останавливает этот тред"
+              : "No subscription window with a known reset time is stopping this thread",
+          );
+        overrides = [
+          ...liveOverrides().filter(
+            (o) =>
+              !(o.threadId === threadId && add.some((a) => a.key === o.key)),
+          ),
+          ...add,
+        ].slice(-500);
+        db.prepare(
+          "INSERT INTO journal(timestamp,level,thread,reason) VALUES(?,?,?,?)",
+        ).run(
+          now,
+          "ignored",
+          threadId,
+          add
+            .map((o) => `${o.key} → ${new Date(o.until).toISOString()}`)
+            .join("; "),
+        );
+      }
+      await bb.storage.kv.set("quota-overrides", overrides);
+      await writePolicy();
+      bb.realtime.publish("changed", { updatedAt: Date.now() });
+      const mine = overrides.filter((o) => o.threadId === threadId);
+      return {
+        ok: true,
+        until: mine.length ? Math.max(...mine.map((o) => o.until)) : null,
+      };
     },
     compact: async ({ threadId }) => {
       const t = await bb.sdk.threads.get({ threadId });
