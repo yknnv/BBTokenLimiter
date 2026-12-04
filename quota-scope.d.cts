@@ -8,3 +8,5 @@ export function filterQuota(
   quota: Quota,
   model: string | null | undefined,
 ): Quota;
+
+export function modelFamily(model: string | null | undefined): string | null;

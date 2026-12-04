@@ -58,11 +58,19 @@ test("account and thread scopes intersect; unknown history never becomes the cur
   }
 });
 test("thread progress uses configured thresholds, not the model window or account utilization alone", () => {
-  const result = limitProgress({ ...defaults, quotaStop: 95 }, 100269, 0, 0, {
-    checkedAt: Date.now(),
-    status: "ok",
-    windows: [{ name: "Fable", percent: 53, resetsAt: null }],
-  });
+  const result = limitProgress(
+    { ...defaults, quotaStop: 95 },
+    100269,
+    0,
+    0,
+    {
+      checkedAt: Date.now(),
+      status: "ok",
+      windows: [{ name: "Fable", percent: 53, resetsAt: null }],
+    },
+    Date.now(),
+    { model: "fable" },
+  );
   assert.equal(result.find((x) => x.id === "context")?.percent, 100.269);
   assert.equal(result.find((x) => x.label === "Fable")?.limit, 95);
   assert.equal(

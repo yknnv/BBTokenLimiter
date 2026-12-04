@@ -32,6 +32,7 @@ import {
   resetFooter,
   mountFooterIndicator,
 } from "./footer-indicator";
+import { ConcurrencyControl } from "./concurrency";
 function useDashboard(compact = false, filter?: DetailFilter) {
   const filterKey = filter ? JSON.stringify(filter) : "";
   const rpc = useRpc<typeof rpcContract>();
@@ -486,6 +487,7 @@ function Footer({
         {accounts.map((a) => (
           <AccountWidget key={a.id} account={a} lang={lang} />
         ))}
+        <ConcurrencyControl lang={lang} compact />
         {!accounts.length && (
           <div className="tl-card">
             <p className="muted">
@@ -608,6 +610,8 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
       | "contextStop"
       | "quotaWarn"
       | "quotaStop"
+      | "modelQuotaWarn"
+      | "modelQuotaStop"
       | "dailyWarn"
       | "dailyStop"
       | "sessionCallsStop",
@@ -619,7 +623,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
         aria-label={title}
         type="number"
         min="0"
-        max={key.startsWith("quota") ? 100 : 1e12}
+        max={/quota/i.test(key) ? 100 : 1e12}
         step="1"
         required
         value={policy[key]}
@@ -628,7 +632,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
       <small className="tl-recommend">
         {t("Recommended: ", "Рекомендуется: ")}
         {defaults[key] === 0 ? t("off (0)", "выкл. (0)") : n(defaults[key])}
-        {key.startsWith("quota") && defaults[key] !== 0 ? "%" : ""}
+        {/quota/i.test(key) && defaults[key] !== 0 ? "%" : ""}
       </small>
     </label>
   );
@@ -1373,6 +1377,7 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                     ),
                   )}
                 </section>
+                <ConcurrencyControl lang={lang} />
                 <section className="tl-card">
                   <h2>{t("Limits", "Лимиты")}</h2>
                   <small>
@@ -1435,6 +1440,28 @@ function UsageGuard({ subPath = "" }: { subPath?: string }) {
                       {numField(
                         "quotaStop",
                         t("Subscription: stop, %", "Подписка: остановка, %"),
+                      )}
+                    </div>
+                    <p>
+                      {t(
+                        "Model-specific windows (for example a separate Fable weekly limit) use their own thresholds below and only affect threads running that model. A thread stopped by a subscription window can ignore it until that window resets from the Token Limiter bar in the thread.",
+                        "Отдельные окна моделей (например, недельный лимит Fable) проверяются по своим порогам ниже и затрагивают только треды на этой модели. Тред, остановленный окном подписки, может игнорировать его до сброса окна — кнопкой в полосе Token Limiter треда.",
+                      )}
+                    </p>
+                    <div className="tl-pair">
+                      {numField(
+                        "modelQuotaWarn",
+                        t(
+                          "Model window (Fable etc.): warning, %",
+                          "Окно модели (Fable и др.): предупреждение, %",
+                        ),
+                      )}
+                      {numField(
+                        "modelQuotaStop",
+                        t(
+                          "Model window (Fable etc.): stop, %",
+                          "Окно модели (Fable и др.): остановка, %",
+                        ),
                       )}
                     </div>
                   </div>
@@ -1682,8 +1709,8 @@ function help(lang: Lang) {
     [
       t("Subscription windows and reset time", "Окна подписки и время сброса"),
       t(
-        "The 5-hour and weekly meters show actual provider usage. Each window has its own reset time, shown in your device time zone. Windows are not added together. Model-specific windows only apply to matching thread models; unknown models do not inherit another model’s quota. Unknown is not 0%. Measurements older than 5 minutes do not trigger quota stops. Refresh uses the provider cache and respects its rate limits.",
-        "Полосы на 5 часов и неделю показывают расход провайдера. У каждого окна своё время сброса, показанное в часовом поясе устройства. Окна не складываются. Окно отдельной модели применяется только к тредам этой модели; неизвестная модель не наследует чужой лимит. Нет данных — не 0%. Данные старше 5 минут не вызывают остановку по подписке. Обновление использует кэш провайдера и соблюдает ограничения частоты.",
+        "The 5-hour and weekly meters show actual provider usage. Each window has its own reset time, shown in your device time zone. Windows are not added together. Unknown is not 0%. Measurements older than 5 minutes do not trigger quota stops. Refresh uses the provider cache and respects its rate limits.",
+        "Полосы на 5 часов и неделю показывают расход провайдера. У каждого окна своё время сброса, показанное в часовом поясе устройства. Окна не складываются. Нет данных — не 0%. Данные старше 5 минут не вызывают остановку по подписке. Обновление использует кэш провайдера и соблюдает ограничения частоты.",
       ),
     ],
     [

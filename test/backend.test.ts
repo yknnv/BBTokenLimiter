@@ -777,7 +777,7 @@ test("model quota gates dispatch and stops only matching active threads; common 
       ),
     );
     assert.deepEqual(policy.stopReasons, []);
-    assert.equal(policy.modelStopReasons[0].model, "fable");
+    assert.equal(policy.quotaStops[0].model, "fable");
     globalPercent = 100;
     await harness.behavior.callRpc("refresh", null);
     assert.equal((await dispatch("claude-opus-5-5")).action, "reject");

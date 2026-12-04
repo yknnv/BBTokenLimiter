@@ -43,6 +43,7 @@ Your existing BB provider sessions and directories are used automatically. A cus
 | ---------------------------------- | ------------: | -------------: |
 | Conversation context               | 80,000 tokens | 100,000 tokens |
 | Subscription window                |           80% |            95% |
+| Model-specific window (e.g. Fable) |           80% |            95% |
 | Rolling 24-hour local token budget |           Off |            Off |
 | Calls per session                  |             — |            Off |
 
@@ -51,6 +52,8 @@ The interface labels these recommended defaults beside each control. They are co
 `0` disables an individual threshold. Warning must be below stop when both are enabled. Settings apply without a restart. Monitoring and Claude enforcement start enabled. Existing over-limit Claude threads can therefore be stopped after installation. Disable **Stop at thresholds** to observe and warn only.
 
 Codex statistics and account discovery are automatic; **Apply stops to Codex** starts **off**, including for upgrades. Review context thresholds before enabling it. Stopping a Codex Goal pauses that Goal.
+
+Model-specific subscription windows (for example a separate weekly **Fable** limit) have their own warning/stop thresholds and only affect threads running that model; a thread whose model is not known yet is checked against account-wide windows only, until its model is resolved. When a subscription window stops a thread, the Token Limiter bar in that thread offers **Ignore until reset**: only that thread, only the listed windows, and only until each window's reset time. Context, daily and call limits still apply, and the provider itself may refuse at 100%. **Stop ignoring** reverts it.
 
 The daily budget is a **rolling** 24-hour sum of input, cache and output tokens, checked separately per provider on this BB instance. It is not money or subscription allowance. A metered call is not a tool invocation; Codex calls represent unique reported usage increments, which may not equal HTTP requests.
 
@@ -106,8 +109,6 @@ python3 scripts/aggregate.py --output /path/to/admin/shared.json \
 ```
 
 `node scripts/aggregate.mjs` is equivalent. Schedule outside BB if needed. Only sanitized instance labels, counters and subscription windows are shared: no emails, sessions, paths, thread titles, prompts, credentials or chats. Other users' home directories need not be mounted into the administrator's container. These summaries are shown as **Connected BB instances**, separate from provider accounts. Thresholds are local, not centrally locked organizational policy.
-
-Model-specific subscription windows (including Fable) apply only to threads using that model family. The dispatched model takes priority over previous session history; active-thread checks use BB execution options, then context/session metadata. Unknown models do not inherit another model’s quota. Account-wide 5-hour/weekly windows and local budgets still apply to every affected thread. The native Claude hook scopes model quotas too; prompt-submit never guesses the selected model from a previous assistant response.
 
 ## Context scope, compaction and subscription capacity
 

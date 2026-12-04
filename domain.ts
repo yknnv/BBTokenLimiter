@@ -1,3 +1,8 @@
+import {
+  modelFamily as normalizedModelFamily,
+  modelMatches,
+  windowScope,
+} from "./quota-scope.cjs";
 export type Usage = {
   input: number;
   write: number;
@@ -23,6 +28,8 @@ export type Policy = {
   contextStop: number;
   quotaWarn: number;
   quotaStop: number;
+  modelQuotaWarn: number;
+  modelQuotaStop: number;
   dailyWarn: number;
   dailyStop: number;
   sessionCallsStop: number;
@@ -44,19 +51,48 @@ export const defaults: Policy = {
   contextStop: 100000,
   quotaWarn: 80,
   quotaStop: 95,
+  modelQuotaWarn: 80,
+  modelQuotaStop: 95,
   dailyWarn: 0,
   dailyStop: 0,
   sessionCallsStop: 0,
 };
 export type Window = {
   id?: string;
-  model?: string | null;
   name: string;
   percent: number;
   resetsAt: string | null;
+  /** Set when the provider reports a window that only limits one model family (for example Fable). */
+  model?: string | null;
 };
 export type Quota = { checkedAt: number; windows: Window[]; status: string };
-export type Decision = { level: "ok" | "warn" | "stop"; reasons: string[] };
+/** A subscription window the thread is stopped by; ignorable until its reset. */
+export type QuotaStop = {
+  key: string;
+  model: string | null;
+  resetsAt: string | null;
+  reason: string;
+};
+export type Decision = {
+  level: "ok" | "warn" | "stop";
+  reasons: string[];
+  quotaStops?: QuotaStop[];
+};
+/** What a decision is about: the thread's model and subscription windows the user chose to ignore. */
+export type DecisionScope = {
+  model?: string | null;
+  ignored?: readonly string[];
+};
+/** Model ids, aliases and provider window labels share the same family matcher. */
+export const modelFamily = normalizedModelFamily;
+/** Unknown models never inherit a model-specific quota. */
+export function windowApplies(w: Window, model?: string | null) {
+  return modelMatches(windowScope(w), model);
+}
+export const quotaThresholds = (p: Policy, w: Window) =>
+  windowScope(w)
+    ? { warn: p.modelQuotaWarn, stop: p.modelQuotaStop }
+    : { warn: p.quotaWarn, stop: p.quotaStop };
 export function decide(
   p: Policy,
   context: number | null,
@@ -64,14 +100,19 @@ export function decide(
   calls: number,
   quota: Quota,
   now = Date.now(),
+  scope: DecisionScope = {},
 ): Decision {
   if (!p.enabled) return { level: "ok", reasons: [] };
   const ru = p.language === "ru";
   const stops: string[] = [],
-    warns: string[] = [];
+    warns: string[] = [],
+    quotaStops: QuotaStop[] = [];
   const check = (value: number, warn: number, stop: number, label: string) => {
-    if (stop > 0 && value >= stop) stops.push(label);
-    else if (warn > 0 && value >= warn) warns.push(label);
+    if (stop > 0 && value >= stop) {
+      stops.push(label);
+      return true;
+    } else if (warn > 0 && value >= warn) warns.push(label);
+    return false;
   };
   if (context !== null)
     check(
@@ -95,16 +136,29 @@ export function decide(
   if (now - quota.checkedAt < 300000)
     for (const w of quota.windows) {
       if (w.resetsAt && Date.parse(w.resetsAt) <= now) continue;
-      check(
-        w.percent,
-        p.quotaWarn,
-        p.quotaStop,
-        `${w.name}: ${w.percent}% ${ru ? "подписки" : "subscription usage"}`,
-      );
+      if (!windowApplies(w, scope.model)) continue;
+      const { warn, stop } = quotaThresholds(p, w);
+      const label = `${w.name}: ${w.percent}% ${ru ? "подписки" : "subscription usage"}`;
+      if (scope.ignored?.includes(w.name)) {
+        if ((stop > 0 && w.percent >= stop) || (warn > 0 && w.percent >= warn))
+          warns.push(
+            label +
+              (ru ? " · игнорируется до сброса" : " · ignored until reset"),
+          );
+        continue;
+      }
+      if (check(w.percent, warn, stop, label))
+        quotaStops.push({
+          key: w.name,
+          model: windowScope(w),
+          resetsAt: w.resetsAt,
+          reason: label,
+        });
     }
   return {
     level: stops.length ? "stop" : warns.length ? "warn" : "ok",
     reasons: [...stops, ...warns],
+    ...(quotaStops.length ? { quotaStops } : {}),
   };
 }
 export function usageRecord(r: any) {
@@ -149,11 +203,17 @@ export function validatePolicy(p: Policy) {
       (!Number.isFinite(v) || v < 0 || !Number.isInteger(v))
     )
       throw new Error(`${k}: нужно целое число от 0`);
-  if (p.quotaWarn > 100 || p.quotaStop > 100)
+  if (
+    p.quotaWarn > 100 ||
+    p.quotaStop > 100 ||
+    p.modelQuotaWarn > 100 ||
+    p.modelQuotaStop > 100
+  )
     throw new Error("Процент должен быть от 0 до 100");
   for (const [w, s] of [
     [p.contextWarn, p.contextStop],
     [p.quotaWarn, p.quotaStop],
+    [p.modelQuotaWarn, p.modelQuotaStop],
     [p.dailyWarn, p.dailyStop],
   ])
     if (w && s && w >= s)

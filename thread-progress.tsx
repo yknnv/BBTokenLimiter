@@ -64,6 +64,24 @@ export function ThreadProgress({ threadId }: ExperimentalThreadHeaderRowProps) {
       setBusy(false);
     }
   };
+  const setIgnore = async (ignore: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      await rpc.call("ignoreQuota", { threadId, ignore });
+      setData(await rpc.call("threadProgress", { threadId }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const when = (ms: number) =>
+    new Intl.DateTimeFormat(lang, {
+      weekday: ms - Date.now() > 86400000 ? "short" : undefined,
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(ms);
   const details = () =>
     navigate.toPluginPanel("token-limiter", { subPath: "threads/" + threadId });
   if (!data)
@@ -192,6 +210,60 @@ export function ThreadProgress({ threadId }: ExperimentalThreadHeaderRowProps) {
           </button>
         ) : null}
       </div>
+      {data.enabled &&
+        data.enforce &&
+        (data.ignorable?.length > 0 || data.ignored?.length > 0) && (
+          <div
+            role="status"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              flexWrap: "wrap",
+              paddingTop: 4,
+            }}
+          >
+            {data.ignorable?.length > 0 && (
+              <>
+                <span style={{ color: "#ed7080" }}>
+                  {t("Stopped by subscription: ", "Остановлено подпиской: ")}
+                  {data.ignorable.map((q: any) => q.reason).join("; ")}
+                </span>
+                <button
+                  disabled={busy}
+                  onClick={() => void setIgnore(true)}
+                  title={t(
+                    "Let this thread keep running until each listed window resets. Other threads and other limits still apply; the provider may still refuse at 100%.",
+                    "Разрешить этому треду работать до сброса перечисленных окон. Другие треды и остальные пороги не затрагиваются; при 100% провайдер может отказать сам.",
+                  )}
+                >
+                  {t("Ignore until reset", "Игнорировать до сброса")} (
+                  {when(
+                    Math.max(
+                      ...data.ignorable.map((q: any) => Date.parse(q.resetsAt)),
+                    ),
+                  )}
+                  )
+                </button>
+              </>
+            )}
+            {data.ignored?.length > 0 && (
+              <>
+                <small>
+                  {t("Ignored in this thread: ", "Игнорируется в этом треде: ")}
+                  {data.ignored
+                    .map(
+                      (o: any) => o.key + t(" until ", " до ") + when(o.until),
+                    )
+                    .join("; ")}
+                </small>
+                <button disabled={busy} onClick={() => void setIgnore(false)}>
+                  {t("Stop ignoring", "Снова учитывать")}
+                </button>
+              </>
+            )}
+          </div>
+        )}
       {limits.length > 1 && (
         <details>
           <summary

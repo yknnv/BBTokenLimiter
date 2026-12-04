@@ -329,7 +329,9 @@ test("native hooks never apply exhausted Fable quota to Opus or unknown prompt m
     transcriptRoot: root,
     contextStop: 0,
     stopReasons: [],
-    modelStopReasons: [{ model: "fable", reasons: ["Fable quota exhausted"] }],
+    quotaStops: [
+      { key: "Fable", model: "fable", reason: "Fable quota exhausted" },
+    ],
     sessionCallsStop: 0,
   };
   try {

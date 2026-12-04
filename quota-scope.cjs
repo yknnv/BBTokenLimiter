@@ -9,6 +9,10 @@ function family(value) {
     null
   );
 }
+function modelFamily(value) {
+  if (typeof value !== "string") return null;
+  return family(value) || value.trim().toLowerCase() || null;
+}
 function windowScope(window) {
   const model =
     typeof window.model === "string" ? window.model.trim().toLowerCase() : "";
@@ -30,4 +34,4 @@ function filterQuota(quota, model) {
     windows: quota.windows.filter((w) => modelMatches(windowScope(w), model)),
   };
 }
-module.exports = { windowScope, modelMatches, filterQuota };
+module.exports = { windowScope, modelMatches, filterQuota, modelFamily };

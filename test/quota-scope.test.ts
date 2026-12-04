@@ -19,7 +19,9 @@ test("Fable quota applies only to Fable aliases and versions; unknown models ret
     "Fable[1m]",
   ])
     assert.equal(
-      decide(defaults, null, 0, 0, filterQuota(quota, model)).level,
+      decide(defaults, null, 0, 0, filterQuota(quota, model), Date.now(), {
+        model,
+      }).level,
       "stop",
     );
   for (const model of [
@@ -32,7 +34,9 @@ test("Fable quota applies only to Fable aliases and versions; unknown models ret
     null,
   ])
     assert.equal(
-      decide(defaults, null, 0, 0, filterQuota(quota, model)).level,
+      decide(defaults, null, 0, 0, filterQuota(quota, model), Date.now(), {
+        model,
+      }).level,
       "ok",
     );
   assert.equal(quota.windows.length, 3);

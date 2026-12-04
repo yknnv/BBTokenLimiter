@@ -1,23 +1,8 @@
+const { modelMatches } = require("./quota-scope.cjs");
 // Token Limiter command hook: never sends prompts or credentials anywhere.
 const fs = require("node:fs"),
   path = require("node:path"),
   os = require("node:os");
-const { modelMatches } = require("./quota-scope.cjs");
-function modelFromTail(text) {
-  const lines = text.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    try {
-      const r = JSON.parse(lines[i]);
-      if (
-        r.type === "assistant" &&
-        typeof r.message?.model === "string" &&
-        r.message.model !== "<synthetic>"
-      )
-        return r.message.model;
-    } catch {}
-  }
-  return null;
-}
 function contextFromTail(text) {
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -43,13 +28,30 @@ function contextFromTail(text) {
   }
   return null;
 }
+function modelFromTail(text) {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let r;
+    try {
+      r = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    const m = r.type === "assistant" && r.message?.model;
+    if (typeof m === "string" && m !== "<synthetic>") return m;
+  }
+  return null;
+}
+function applies(windowModel, threadModel) {
+  return modelMatches(windowModel, threadModel);
+}
 function run(input, policy, now = Date.now()) {
   if (!policy.enabled || !policy.enforce || now - policy.updatedAt > 30000)
     return null;
   const ru = policy.language === "ru";
   const reasons = [...(policy.stopReasons || [])];
-  let context = null;
-  let model = typeof input.model === "string" ? input.model : null;
+  let context = null,
+    model = typeof input.model === "string" ? input.model : null;
   try {
     const file = fs.realpathSync(input.transcript_path);
     const root = fs.realpathSync(policy.transcriptRoot);
@@ -59,19 +61,16 @@ function run(input, policy, now = Date.now()) {
         const size = fs.fstatSync(fd).size;
         const buf = Buffer.alloc(Math.min(size, 4 * 1024 * 1024));
         fs.readSync(fd, buf, 0, buf.length, Math.max(0, size - buf.length));
-        const text = buf.toString("utf8");
-        context = contextFromTail(text);
-        // Prompt-submit may select a new model: a previous assistant message
-        // is not authoritative. BB dispatch handles that request's model quota.
+        const tail = buf.toString("utf8");
+        context = contextFromTail(tail);
+        // A new prompt can change model: previous assistant history is not authoritative.
         if (!model && input.hook_event_name !== "UserPromptSubmit")
-          model = modelFromTail(text);
+          model = modelFromTail(tail);
       } finally {
         fs.closeSync(fd);
       }
     }
   } catch {}
-  for (const limit of policy.modelStopReasons || [])
-    if (modelMatches(limit.model, model)) reasons.push(...limit.reasons);
   if (
     !(
       input.hook_event_name === "UserPromptSubmit" &&
@@ -84,6 +83,15 @@ function run(input, policy, now = Date.now()) {
     reasons.push(
       `${ru ? "Контекст" : "Context"} ${context.toLocaleString(policy.language)} ≥ ${policy.contextStop.toLocaleString(policy.language)}`,
     );
+  const ignored = (policy.ignoredSessions || {})[input.session_id] || [];
+  for (const q of policy.quotaStops || [])
+    if (
+      q &&
+      typeof q.reason === "string" &&
+      !ignored.includes(q.key) &&
+      applies(q.model, model)
+    )
+      reasons.push(q.reason);
   const calls = policy.sessionCalls?.[input.session_id] || 0;
   if (policy.sessionCallsStop > 0 && calls >= policy.sessionCallsStop)
     reasons.push(
